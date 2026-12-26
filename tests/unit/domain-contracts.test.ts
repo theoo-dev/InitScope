@@ -10,6 +10,7 @@ import {
   PROFILE_IDS,
   REPORT_SCHEMA_VERSION,
   RESERVED_RULE_NAMESPACES,
+  RULE_ID_PATTERN,
   RULE_NAMESPACE_BY_CATEGORY,
   createScanReport,
   deduplicateFindings,
@@ -24,6 +25,7 @@ import {
   type Rule,
   type ScanContext,
 } from '../../src/core/domain/index.js';
+import { validateScanReport } from '../../src/core/reports/index.js';
 
 const REPORT_SCHEMA = JSON.parse(
   readFileSync(new URL('../../schemas/report.schema.json', import.meta.url), 'utf8'),
@@ -31,7 +33,12 @@ const REPORT_SCHEMA = JSON.parse(
   $defs: {
     profileId: { enum: string[] };
     finding: {
+      allOf: Array<{
+        if: { required: string[]; properties: { category: { const: string } } };
+        then: { properties: { ruleId: { type: string; pattern: string } } };
+      }>;
       properties: {
+        ruleId: { pattern: string };
         category: { enum: string[] };
         status: { enum: string[] };
         severity: { enum: string[] };
@@ -205,6 +212,113 @@ describe('core domain constants and type contracts', () => {
 
     expect(passedHighImpact.status).toBe('pass');
     expect(passedHighImpact.severity).toBe('error');
+  });
+});
+
+describe('rule-ID TypeScript and JSON Schema consistency', () => {
+  function makeReportForFinding(finding: Finding) {
+    return createScanReport({
+      tool: { name: 'InitScope', version: '0.0.0' },
+      project: { name: 'acme-web-portal' },
+      profiles: ['node'],
+      timestamp: '2026-12-26T16:00:00.000Z',
+      ruleSetVersion: '0.1.0',
+      findings: [finding],
+    });
+  }
+
+  it('keeps RULE_ID_PATTERN and allOf category mappings in exact 1:1 parity with report.schema.json', () => {
+    const schemaRuleIdPattern = REPORT_SCHEMA.$defs.finding.properties.ruleId.pattern;
+    expect(RULE_ID_PATTERN.source).toBe(schemaRuleIdPattern);
+
+    const allOf = REPORT_SCHEMA.$defs.finding.allOf;
+    expect(allOf).toHaveLength(FINDING_CATEGORIES.length);
+    expect(allOf).toHaveLength(ACTIVE_RULE_NAMESPACES.length);
+
+    const schemaMappings = Object.fromEntries(
+      allOf.map((entry) => [
+        entry.if.properties.category.const,
+        entry.then.properties.ruleId.pattern,
+      ]),
+    );
+
+    for (const category of FINDING_CATEGORIES) {
+      const expectedPrefix = RULE_NAMESPACE_BY_CATEGORY[category];
+      expect(ACTIVE_RULE_NAMESPACES).toContain(expectedPrefix);
+      expect(schemaMappings[category]).toBe(`^${expectedPrefix}`);
+    }
+  });
+
+  it('accepts valid boundary rule IDs for every active namespace in both TypeScript and JSON Schema', () => {
+    for (const category of FINDING_CATEGORIES) {
+      const prefix = RULE_NAMESPACE_BY_CATEGORY[category];
+      for (const num of ['001', '010', '999']) {
+        const ruleId = `${prefix}${num}`;
+        expect(isValidRuleId(ruleId)).toBe(true);
+        expect(isValidRuleId(ruleId, category)).toBe(true);
+        expect(
+          validateScanReport(makeReportForFinding(makeFinding({ ruleId, category }))).valid,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('rejects reserved DKR namespace in both TypeScript and JSON Schema across all active categories', () => {
+    const schemaRegex = new RegExp(REPORT_SCHEMA.$defs.finding.properties.ruleId.pattern);
+
+    for (const reserved of RESERVED_RULE_NAMESPACES) {
+      for (const num of ['001', '999']) {
+        const ruleId = `${reserved}${num}`;
+        expect(isValidRuleId(ruleId)).toBe(false);
+        expect(schemaRegex.test(ruleId)).toBe(false);
+        for (const category of FINDING_CATEGORIES) {
+          expect(isValidRuleId(ruleId, category)).toBe(false);
+          expect(
+            validateScanReport(makeReportForFinding(makeFinding({ ruleId, category }))).valid,
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('rejects invalid numbering and formatting in both TypeScript and JSON Schema', () => {
+    const invalidIds = [
+      'ENV000',
+      'ENV1',
+      'ENV01',
+      'ENV1000',
+      'env001',
+      'ENV-001',
+      'EN001',
+      'ENVA01',
+      'SEC001',
+      '',
+    ];
+
+    for (const ruleId of invalidIds) {
+      expect(isValidRuleId(ruleId)).toBe(false);
+      expect(
+        validateScanReport(makeReportForFinding(makeFinding({ ruleId, category: 'environment' })))
+          .valid,
+      ).toBe(false);
+    }
+  });
+
+  it('rejects every cross-category rule-ID mismatch in both TypeScript and JSON Schema', () => {
+    for (const category of FINDING_CATEGORIES) {
+      for (const otherCategory of FINDING_CATEGORIES) {
+        if (category === otherCategory) {
+          continue;
+        }
+        const mismatchedRuleId = `${RULE_NAMESPACE_BY_CATEGORY[otherCategory]}001`;
+        expect(isValidRuleId(mismatchedRuleId, category)).toBe(false);
+        expect(
+          validateScanReport(
+            makeReportForFinding(makeFinding({ ruleId: mismatchedRuleId, category })),
+          ).valid,
+        ).toBe(false);
+      }
+    }
   });
 });
 

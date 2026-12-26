@@ -166,15 +166,44 @@ describe('validateScanReport', () => {
     ).toBe(false);
   });
 
-  it('rejects local paths or whitespace-only values in project.name', () => {
+  it('rejects path traversal, path-like, drive-letter, null-byte, and whitespace-only values in project.name', () => {
     const base = makeValidReport();
-    for (const badName of ['C:\\Users\\alice\\repo', '/home/alice/repo', '   ', 'bad\0name']) {
+    for (const badName of [
+      '../repo',
+      'foo/../bar',
+      'foo/..',
+      '..',
+      '.',
+      'foo/bar',
+      './repo',
+      'C:\\Users\\alice\\repo',
+      '/home/alice/repo',
+      '   ',
+      'bad\0name',
+    ]) {
       expect(
         validateScanReport({
           ...base,
           project: { ...base.project, name: badName },
         }).valid,
       ).toBe(false);
+    }
+  });
+
+  it('accepts legitimate project.name values', () => {
+    const base = makeValidReport();
+    for (const validName of [
+      'acme-web-portal',
+      'inventory-management',
+      'my.project',
+      'frontend_v2',
+    ]) {
+      expect(
+        validateScanReport({
+          ...base,
+          project: { ...base.project, name: validName },
+        }).valid,
+      ).toBe(true);
     }
   });
 
