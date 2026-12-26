@@ -1,0 +1,256 @@
+import { Command, CommanderError } from 'commander';
+
+import {
+  CliError,
+  EXIT_CODES,
+  formatCliError,
+  mapErrorToExitCode,
+  type ExitCode,
+} from './errors.js';
+import { defaultCliHandlers, type CliHandlers } from './handlers.js';
+import {
+  ALLOWED_FAIL_ON,
+  ALLOWED_FORMATS,
+  ALLOWED_PROFILES,
+  validateScanOptions,
+} from './options.js';
+import { validateTargetDirectory, type PathAccessAdapter } from './path-validator.js';
+import { readPackageVersion } from './version.js';
+
+export interface CliRuntimeDeps {
+  readonly cwd?: string;
+  readonly handlers?: CliHandlers;
+  readonly fsAccess?: PathAccessAdapter;
+  readonly version?: string;
+  readonly stdout?: (chunk: string) => void;
+  readonly stderr?: (chunk: string) => void;
+}
+
+interface RawCommanderScanValues {
+  readonly profile?: string;
+  readonly format?: string;
+  readonly failOn?: string;
+}
+
+function cleanCommanderMessage(message: string): string {
+  return message.replace(/^error:\s*/i, '').trim();
+}
+
+function mapCommanderError(error: CommanderError, argv: readonly string[]): CliError {
+  if (error.code === 'commander.help') {
+    const commandTokens = argv.filter((arg) => !arg.startsWith('-'));
+    if (commandTokens[0] === 'help' && commandTokens[1] !== undefined) {
+      return new CliError('UNKNOWN_COMMAND', `Unknown command "${commandTokens[1]}".`, {
+        hint: 'Run "initscope --help" to see available commands.',
+        cause: error,
+      });
+    }
+
+    const parentCommand = commandTokens[0];
+    if (parentCommand === 'profiles') {
+      return new CliError('INVALID_ARGUMENT', 'Missing subcommand for "profiles".', {
+        hint: 'Run "initscope profiles list" or "initscope profiles --help".',
+        cause: error,
+      });
+    }
+    if (parentCommand === 'config') {
+      return new CliError('INVALID_ARGUMENT', 'Missing subcommand for "config".', {
+        hint: 'Run "initscope config init" or "initscope config --help".',
+        cause: error,
+      });
+    }
+    return new CliError('INVALID_ARGUMENT', 'Missing required subcommand.', {
+      hint: 'Run "initscope --help" to see available commands.',
+      cause: error,
+    });
+  }
+
+  const message = cleanCommanderMessage(error.message);
+
+  if (error.code === 'commander.unknownCommand') {
+    return new CliError('UNKNOWN_COMMAND', message, {
+      hint: 'Run "initscope --help" to see available commands.',
+      cause: error,
+    });
+  }
+
+  if (error.code === 'commander.unknownOption') {
+    return new CliError('UNKNOWN_OPTION', message, {
+      hint: 'Run "initscope --help" or "<command> --help" to see valid options.',
+      cause: error,
+    });
+  }
+
+  return new CliError('INVALID_ARGUMENT', message, {
+    hint: 'Run "initscope --help" or "<command> --help" for usage information.',
+    cause: error,
+  });
+}
+
+function configureCommandIO(command: Command, stdout: (chunk: string) => void): void {
+  command.exitOverride().configureOutput({
+    writeOut: stdout,
+    writeErr: () => {
+      // Errors and missing-subcommand messages are formatted centrally via formatCliError.
+    },
+    outputError: () => {
+      // Errors are formatted centrally through formatCliError.
+    },
+  });
+}
+
+export interface CliProgramContext {
+  readonly program: Command;
+  readonly getExitCode: () => ExitCode;
+}
+
+export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): CliProgramContext {
+  const stdout = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk));
+  const handlers = deps.handlers ?? defaultCliHandlers;
+  const version = deps.version ?? readPackageVersion();
+
+  let commandExitCode: ExitCode = EXIT_CODES.SUCCESS;
+
+  const program = new Command();
+  program
+    .name('initscope')
+    .description(
+      'InitScope — open-source, CLI-first static repository readiness validator (read-only).',
+    )
+    .version(version, '-V, --version', 'output the current InitScope version');
+
+  configureCommandIO(program, stdout);
+
+  // Scan command
+  const scanCommand = program
+    .command('scan')
+    .description('Validate readiness of a local repository directory (currently CLI shell only)')
+    .argument('[path]', 'target repository directory path (defaults to current working directory)')
+    .option('--profile <name>', `repository profile (${ALLOWED_PROFILES.join(', ')})`, 'auto')
+    .option('--format <format>', `report format (${ALLOWED_FORMATS.join(', ')})`, 'terminal')
+    .option('--config <path>', 'path to an explicit initscope.config.json file')
+    .option(
+      '--no-config',
+      'disable automatic initscope.config.json discovery (cannot be combined with --config)',
+    )
+    .option('--fail-on <threshold>', `failure threshold (${ALLOWED_FAIL_ON.join(', ')})`, 'error');
+
+  let explicitConfigPath: string | undefined;
+  let hasNoConfigFlag = false;
+
+  scanCommand.on('option:config', (value: string) => {
+    explicitConfigPath = value;
+  });
+  scanCommand.on('option:no-config', () => {
+    hasNoConfigFlag = true;
+  });
+
+  scanCommand.action(async (targetArg: string | undefined, rawOpts: RawCommanderScanValues) => {
+    const options = validateScanOptions({
+      profile: rawOpts.profile,
+      format: rawOpts.format,
+      explicitConfigPath,
+      hasNoConfigFlag,
+      failOn: rawOpts.failOn,
+    });
+
+    const targetPath = await validateTargetDirectory(targetArg, {
+      cwd: deps.cwd,
+      fsAccess: deps.fsAccess,
+    });
+
+    commandExitCode = await handlers.scan({ targetPath, options });
+  });
+
+  configureCommandIO(scanCommand, stdout);
+
+  // Profiles command group
+  const profilesCommand = program
+    .command('profiles')
+    .description('Inspect available repository validation profiles');
+
+  configureCommandIO(profilesCommand, stdout);
+
+  const profilesListCommand = profilesCommand
+    .command('list')
+    .description('List built-in repository validation profiles (not yet implemented)')
+    .action(async () => {
+      commandExitCode = await handlers.listProfiles();
+    });
+
+  configureCommandIO(profilesListCommand, stdout);
+
+  // History command
+  const historyCommand = program
+    .command('history')
+    .description('List recent local repository scans (not yet implemented)')
+    .action(async () => {
+      commandExitCode = await handlers.listHistory();
+    });
+
+  configureCommandIO(historyCommand, stdout);
+
+  // Config command group
+  const configCommand = program
+    .command('config')
+    .description('Manage optional repository initscope.config.json files');
+
+  configureCommandIO(configCommand, stdout);
+
+  const configInitCommand = configCommand
+    .command('init')
+    .description('Create a starter initscope.config.json file (not yet implemented)')
+    .action(async () => {
+      commandExitCode = await handlers.initConfig();
+    });
+
+  configureCommandIO(configInitCommand, stdout);
+
+  return {
+    program,
+    getExitCode: () => commandExitCode,
+  };
+}
+
+export async function runCli(
+  argv: readonly string[],
+  deps: CliRuntimeDeps = {},
+): Promise<ExitCode> {
+  const stdout = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk));
+  const stderr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk));
+
+  try {
+    const { program, getExitCode } = createCliProgram({
+      cwd: deps.cwd,
+      handlers: deps.handlers,
+      fsAccess: deps.fsAccess,
+      version: deps.version,
+      stdout,
+    });
+
+    if (argv.length === 0) {
+      program.outputHelp();
+      return EXIT_CODES.SUCCESS;
+    }
+
+    await program.parseAsync([...argv], { from: 'user' });
+    return getExitCode();
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      if (
+        error.code === 'commander.helpDisplayed' ||
+        error.code === 'commander.version' ||
+        error.exitCode === 0
+      ) {
+        return EXIT_CODES.SUCCESS;
+      }
+
+      const mapped = mapCommanderError(error, argv);
+      stderr(`${formatCliError(mapped)}\n`);
+      return mapped.exitCode;
+    }
+
+    stderr(`${formatCliError(error)}\n`);
+    return mapErrorToExitCode(error);
+  }
+}

@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  ALLOWED_FAIL_ON,
+  ALLOWED_FORMATS,
+  ALLOWED_PROFILES,
+  validateScanOptions,
+} from '../../src/cli/options.js';
+
+describe('allowed option constants', () => {
+  it('exposes the approved initial profiles, formats, and fail-on thresholds', () => {
+    expect(ALLOWED_PROFILES).toEqual([
+      'auto',
+      'node',
+      'php',
+      'java',
+      'full-stack',
+      'library',
+      'generic',
+    ]);
+    expect(ALLOWED_FORMATS).toEqual(['terminal', 'json']);
+    expect(ALLOWED_FAIL_ON).toEqual(['error', 'warning']);
+  });
+});
+
+describe('validateScanOptions', () => {
+  it('returns default values when no options are provided', () => {
+    expect(validateScanOptions({})).toEqual({
+      profile: 'auto',
+      format: 'terminal',
+      noConfig: false,
+      failOn: 'error',
+    });
+  });
+
+  it.each(ALLOWED_PROFILES)('accepts valid profile %s', (profile) => {
+    expect(validateScanOptions({ profile }).profile).toBe(profile);
+  });
+
+  it('rejects the deferred containerized profile with an explanatory INVALID_ARGUMENT error', () => {
+    expect(() => validateScanOptions({ profile: 'containerized' })).toThrowError(
+      /containerized.*FR-009/i,
+    );
+  });
+
+  it('rejects unknown profile values with INVALID_ARGUMENT', () => {
+    expect(() => validateScanOptions({ profile: 'python' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+    );
+  });
+
+  it.each(ALLOWED_FORMATS)('accepts valid format %s', (format) => {
+    expect(validateScanOptions({ format }).format).toBe(format);
+  });
+
+  it('rejects the deferred html format with an explanatory INVALID_ARGUMENT error', () => {
+    expect(() => validateScanOptions({ format: 'html' })).toThrowError(/html.*FR-012/i);
+  });
+
+  it('rejects unknown format values with INVALID_ARGUMENT', () => {
+    expect(() => validateScanOptions({ format: 'xml' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+    );
+  });
+
+  it.each(ALLOWED_FAIL_ON)('accepts valid fail-on threshold %s', (failOn) => {
+    expect(validateScanOptions({ failOn }).failOn).toBe(failOn);
+  });
+
+  it('rejects invalid fail-on threshold values with INVALID_ARGUMENT', () => {
+    expect(() => validateScanOptions({ failOn: 'critical' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+    );
+  });
+
+  it('accepts an explicit --config path when --no-config is not set', () => {
+    expect(validateScanOptions({ explicitConfigPath: 'config/initscope.config.json' })).toEqual({
+      profile: 'auto',
+      format: 'terminal',
+      configPath: 'config/initscope.config.json',
+      noConfig: false,
+      failOn: 'error',
+    });
+  });
+
+  it('accepts --no-config when --config is not set', () => {
+    expect(validateScanOptions({ hasNoConfigFlag: true })).toEqual({
+      profile: 'auto',
+      format: 'terminal',
+      noConfig: true,
+      failOn: 'error',
+    });
+  });
+
+  it('rejects combining --config and --no-config', () => {
+    expect(() =>
+      validateScanOptions({
+        explicitConfigPath: 'initscope.config.json',
+        hasNoConfigFlag: true,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }));
+  });
+
+  it.each(['', '   ', 'bad\0config.json'])(
+    'rejects empty, whitespace, or null-byte --config path %j',
+    (badConfig) => {
+      expect(() => validateScanOptions({ explicitConfigPath: badConfig })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+      );
+    },
+  );
+});
