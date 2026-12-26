@@ -1,0 +1,113 @@
+import { normalizeFindings, type Finding } from './findings.js';
+import { normalizeProfiles, type ProfileId } from './types.js';
+
+export const REPORT_SCHEMA_VERSION = '1.0' as const;
+
+export type ReportSchemaVersion = typeof REPORT_SCHEMA_VERSION;
+
+export interface ScanReportTool {
+  readonly name: 'InitScope';
+  readonly version: string;
+}
+
+export interface ScanReportProject {
+  readonly name: string;
+  readonly commit?: string;
+  readonly branch?: string;
+}
+
+export interface ScanSummary {
+  readonly total: number;
+  readonly passed: number;
+  readonly warnings: number;
+  readonly errors: number;
+  readonly info: number;
+  readonly notApplicable: number;
+  readonly notChecked: number;
+}
+
+export interface ScanReport {
+  readonly schemaVersion: ReportSchemaVersion;
+  readonly tool: ScanReportTool;
+  readonly project: ScanReportProject;
+  readonly profiles: readonly ProfileId[];
+  readonly timestamp: string;
+  readonly ruleSetVersion: string;
+  readonly summary: ScanSummary;
+  readonly findings: readonly Finding[];
+}
+
+export interface CreateScanReportInput {
+  readonly tool: ScanReportTool;
+  readonly project: ScanReportProject;
+  readonly profiles: readonly ProfileId[];
+  readonly timestamp: string;
+  readonly ruleSetVersion: string;
+  readonly findings: readonly Finding[];
+}
+
+export function deriveScanSummary(findings: readonly Finding[]): ScanSummary {
+  let passed = 0;
+  let warnings = 0;
+  let errors = 0;
+  let info = 0;
+  let notApplicable = 0;
+  let notChecked = 0;
+
+  for (const finding of findings) {
+    switch (finding.status) {
+      case 'pass':
+        passed += 1;
+        break;
+      case 'warning':
+        warnings += 1;
+        break;
+      case 'error':
+        errors += 1;
+        break;
+      case 'info':
+        info += 1;
+        break;
+      case 'not_applicable':
+        notApplicable += 1;
+        break;
+      case 'not_checked':
+        notChecked += 1;
+        break;
+    }
+  }
+
+  return {
+    total: findings.length,
+    passed,
+    warnings,
+    errors,
+    info,
+    notApplicable,
+    notChecked,
+  };
+}
+
+export function createScanReport(input: CreateScanReportInput): ScanReport {
+  const findings = normalizeFindings(input.findings);
+  const profiles = normalizeProfiles(input.profiles);
+  const summary = deriveScanSummary(findings);
+
+  return {
+    schemaVersion: REPORT_SCHEMA_VERSION,
+    tool: {
+      name: input.tool.name,
+      version: input.tool.version,
+    },
+    project: {
+      name: input.project.name,
+      ...(input.project.commit !== undefined ? { commit: input.project.commit } : {}),
+      ...(input.project.branch !== undefined ? { branch: input.project.branch } : {}),
+    },
+    profiles,
+    timestamp: input.timestamp,
+    ruleSetVersion: input.ruleSetVersion,
+    summary,
+    findings,
+  };
+}

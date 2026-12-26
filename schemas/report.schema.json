@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://initscope.dev/schemas/report/1.0/report.schema.json",
+  "title": "InitScope Canonical Scan Report",
+  "description": "Canonical JSON report envelope emitted by InitScope static repository readiness scans (InitScope report schemaVersion 1.0, authored in JSON Schema Draft 2020-12).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tool",
+    "project",
+    "profiles",
+    "timestamp",
+    "ruleSetVersion",
+    "summary",
+    "findings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0",
+      "description": "InitScope canonical report schema version (distinct from the JSON Schema draft, tool version, and rule-set version)."
+    },
+    "tool": {
+      "$ref": "#/$defs/tool"
+    },
+    "project": {
+      "$ref": "#/$defs/project"
+    },
+    "profiles": {
+      "type": "array",
+      "description": "Applied repository validation profiles (unique, canonically ordered by createScanReport/serializeScanReport). The deferred 'containerized' profile (FR-009) is not valid in v1.0.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/profileId"
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 / RFC 3339 date-time timestamp when the scan report was created."
+    },
+    "ruleSetVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$",
+      "description": "Semantic version (SemVer 2.0.0) of the rule set that produced this report (distinct from tool.version and schemaVersion)."
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "findings": {
+      "type": "array",
+      "description": "Deduplicated list of scan findings (canonically ordered by createScanReport/serializeScanReport).",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "const": "InitScope"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$",
+          "description": "Semantic version (SemVer 2.0.0) of the InitScope CLI/engine."
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^(?![A-Za-z]:)(?!.*[/\\\\])(?!.*\\u0000)(?!\\.\\.?$)(?!\\s*$).+$",
+          "description": "Repository/project display name (must not expose local paths, path separators, or path traversal segments)."
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{7,40}$",
+          "description": "Optional Git commit SHA (abbreviated or full) when available."
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S",
+          "description": "Optional Git branch name when available."
+        }
+      }
+    },
+    "profileId": {
+      "type": "string",
+      "enum": ["auto", "node", "php", "java", "full-stack", "library", "generic"]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "passed", "warnings", "errors", "info", "notApplicable", "notChecked"],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "info": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notApplicable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notChecked": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ruleId",
+        "category",
+        "status",
+        "severity",
+        "title",
+        "message",
+        "evidence",
+        "recommendation"
+      ],
+      "dependentRequired": {
+        "line": ["file"]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["category"],
+            "properties": { "category": { "const": "fingerprinting" } }
+          },
+          "then": { "properties": { "ruleId": { "type": "string", "pattern": "^FPR" } } }
+        },
+        {
+          "if": {
+            "required": ["category"],
+            "properties": { "category": { "const": "environment" } }
+          },
+          "then": { "properties": { "ruleId": { "type": "string", "pattern": "^ENV" } } }
+        },
+        {
+          "if": {
+            "required": ["category"],
+            "properties": { "category": { "const": "documentation" } }
+          },
+          "then": { "properties": { "ruleId": { "type": "string", "pattern": "^DOC" } } }
+        },
+        {
+          "if": {
+            "required": ["category"],
+            "properties": { "category": { "const": "runtime" } }
+          },
+          "then": { "properties": { "ruleId": { "type": "string", "pattern": "^RNT" } } }
+        },
+        {
+          "if": {
+            "required": ["category"],
+            "properties": { "category": { "const": "configuration" } }
+          },
+          "then": { "properties": { "ruleId": { "type": "string", "pattern": "^CFG" } } }
+        }
+      ],
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "pattern": "^(FPR|ENV|DOC|RNT|CFG)(00[1-9]|0[1-9][0-9]|[1-9][0-9]{2})$",
+          "description": "Stable category-prefixed rule identifier matching category (e.g., ENV001 for environment). Reserved namespace DKR (FR-009) is inactive in v1.0."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["fingerprinting", "environment", "documentation", "runtime", "configuration"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pass", "warning", "error", "info", "not_applicable", "not_checked"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["error", "warning", "info"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S",
+          "description": "Concise, redacted description of the observed signal (no raw secrets, env values, or full source snippets)."
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*\\u0000)(?!\\./)(?!.*(?:/\\.(?:/|$)|//|/$))(?!.*(?:^|/)\\.\\.(?:/|$))(?!\\.$)(?!\\s*$).+$",
+          "description": "Optional canonical repository-relative POSIX-style file path (no leading slash, drive letter, backslashes, null bytes, './', '//', trailing slash, or '..' traversal)."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional 1-indexed line number; requires 'file' to be present."
+        },
+        "recommendation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["high", "medium", "low"]
+        }
+      }
+    }
+  }
+}

@@ -11,3 +11,6 @@ export function isSupportedNodeVersion(version: string): boolean {
   const major = Number(match[1]);
   return SUPPORTED_NODE_MAJORS.some((supportedMajor) => supportedMajor === major);
 }
+
+export * from './core/domain/index.js';
+export * from './core/reports/index.js';
