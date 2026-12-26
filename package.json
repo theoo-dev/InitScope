@@ -7,6 +7,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "initscope": "./dist/cli/bin.js"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/theoo-dev/InitScope.git"
@@ -34,5 +37,8 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "commander": "^15.1.0"
   }
 }
