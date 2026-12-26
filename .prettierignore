@@ -1,0 +1,8 @@
+dist/
+coverage/
+node_modules/
+package-lock.json
+AGENTS.md
+docs/InitScope_SRS_v1.1.md
+docs/InitScope_Antigravity_Context.md
+docs/InitScope_Phase_Gated_Implementation_Plan.md

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vitest/
+.DS_Store
+Thumbs.db
+npm-debug.log*
+docs/
+AGENTS.md

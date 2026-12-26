@@ -1,0 +1,13 @@
+export const SUPPORTED_NODE_MAJORS = [24, 26] as const;
+
+const NODE_RELEASE_VERSION_PATTERN = /^v?(\d+)\.\d+\.\d+$/;
+
+export function isSupportedNodeVersion(version: string): boolean {
+  const match = NODE_RELEASE_VERSION_PATTERN.exec(version.trim());
+  if (!match?.[1]) {
+    return false;
+  }
+
+  const major = Number(match[1]);
+  return SUPPORTED_NODE_MAJORS.some((supportedMajor) => supportedMajor === major);
+}
