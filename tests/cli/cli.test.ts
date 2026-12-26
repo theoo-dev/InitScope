@@ -78,11 +78,14 @@ describe('InitScope CLI shell', () => {
 
     it.each([
       { argv: ['scan', '--help'] },
+      { argv: ['help', 'scan'] },
       { argv: ['profiles', '--help'] },
       { argv: ['profiles', 'list', '--help'] },
+      { argv: ['profiles', 'help', 'list'] },
       { argv: ['history', '--help'] },
       { argv: ['config', '--help'] },
       { argv: ['config', 'init', '--help'] },
+      { argv: ['config', 'help', 'init'] },
     ])('displays subcommand help and exits 0 for $argv', async ({ argv }) => {
       const result = await invokeCli(argv);
 
@@ -119,6 +122,22 @@ describe('InitScope CLI shell', () => {
       expect(result.stderr).toContain('Error [UNKNOWN_COMMAND]:');
     });
 
+    it.each([
+      { argv: ['profiles', 'help', 'bogus'], parent: 'profiles' },
+      { argv: ['config', 'help', 'bogus'], parent: 'config' },
+    ])(
+      'rejects nested unknown help target $argv with UNKNOWN_COMMAND and exit 2',
+      async ({ argv, parent }) => {
+        const result = await invokeCli(argv);
+
+        expect(result.exitCode).toBe(EXIT_CODES.ERROR);
+        expect(result.stderr).toContain('Error [UNKNOWN_COMMAND]:');
+        expect(result.stderr).toContain('bogus');
+        expect(result.stderr).toContain(parent);
+        expect(result.stderr).not.toContain('Missing subcommand');
+      },
+    );
+
     it.each([{ argv: ['--unknown'] }, { argv: ['scan', '--unknown'] }])(
       'rejects unknown option $argv with UNKNOWN_OPTION and exit 2',
       async ({ argv }) => {
@@ -141,6 +160,37 @@ describe('InitScope CLI shell', () => {
 
         expect(result.exitCode).toBe(EXIT_CODES.ERROR);
         expect(result.stderr).toContain('Error [INVALID_ARGUMENT]:');
+      },
+    );
+
+    it.each([
+      { argv: ['scan', '.', '--config', '--no-config'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '--no-config'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '--profile', 'node'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '--format=json'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '--help'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '--version'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--config', '-V'], option: '--config', valueHint: 'path' },
+      {
+        argv: ['scan', '--profile', '--format', 'json'],
+        option: '--profile',
+        valueHint: 'profile',
+      },
+      {
+        argv: ['scan', '--format', '--fail-on', 'warning'],
+        option: '--format',
+        valueHint: 'format',
+      },
+      { argv: ['scan', '--fail-on', '--no-config'], option: '--fail-on', valueHint: 'threshold' },
+    ])(
+      'rejects recognized option consumed as value for $option ($argv)',
+      async ({ argv, option, valueHint }) => {
+        const result = await invokeCli(argv, { cwd: tempRoot });
+
+        expect(result.exitCode).toBe(EXIT_CODES.ERROR);
+        expect(result.stderr).toContain('Error [INVALID_ARGUMENT]:');
+        expect(result.stderr).toContain(option);
+        expect(result.stderr.toLowerCase()).toContain(valueHint);
       },
     );
 

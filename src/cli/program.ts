@@ -32,6 +32,56 @@ interface RawCommanderScanValues {
   readonly failOn?: string;
 }
 
+const SCAN_VALUE_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['--profile', 'a profile name'],
+  ['--format', 'a report format'],
+  ['--config', 'a configuration file path'],
+  ['--fail-on', 'a failure threshold'],
+]);
+
+const RECOGNIZED_SCAN_OPTIONS: ReadonlySet<string> = new Set([
+  ...SCAN_VALUE_OPTIONS.keys(),
+  '--no-config',
+  '-h',
+  '--help',
+  '-V',
+  '--version',
+]);
+
+function validateScanOptionArguments(argv: readonly string[]): void {
+  if (argv[0] !== 'scan') {
+    return;
+  }
+
+  for (let i = 1; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === undefined || token === '--') {
+      break;
+    }
+
+    const expectedValue = SCAN_VALUE_OPTIONS.get(token);
+    if (expectedValue === undefined) {
+      continue;
+    }
+
+    const next = argv[i + 1];
+    if (next !== undefined) {
+      const equalsIndex = next.indexOf('=');
+      const nextOptionName = equalsIndex === -1 ? next : next.slice(0, equalsIndex);
+      if (RECOGNIZED_SCAN_OPTIONS.has(nextOptionName)) {
+        throw new CliError(
+          'INVALID_ARGUMENT',
+          `Option "${token}" requires ${expectedValue}, but received option "${next}" instead.`,
+          {
+            hint: 'Run "initscope scan --help" for usage information.',
+          },
+        );
+      }
+      i += 1;
+    }
+  }
+}
+
 function cleanCommanderMessage(message: string): string {
   return message.replace(/^error:\s*/i, '').trim();
 }
@@ -39,11 +89,26 @@ function cleanCommanderMessage(message: string): string {
 function mapCommanderError(error: CommanderError, argv: readonly string[]): CliError {
   if (error.code === 'commander.help') {
     const commandTokens = argv.filter((arg) => !arg.startsWith('-'));
-    if (commandTokens[0] === 'help' && commandTokens[1] !== undefined) {
-      return new CliError('UNKNOWN_COMMAND', `Unknown command "${commandTokens[1]}".`, {
-        hint: 'Run "initscope --help" to see available commands.',
-        cause: error,
-      });
+    const helpIndex = commandTokens.indexOf('help');
+    if (helpIndex !== -1) {
+      const unknownTarget = commandTokens[helpIndex + 1];
+      if (unknownTarget !== undefined) {
+        const parentCommand =
+          helpIndex > 0 ? commandTokens.slice(0, helpIndex).join(' ') : undefined;
+        return new CliError(
+          'UNKNOWN_COMMAND',
+          parentCommand !== undefined
+            ? `Unknown command "${unknownTarget}" for "${parentCommand}".`
+            : `Unknown command "${unknownTarget}".`,
+          {
+            hint:
+              parentCommand !== undefined
+                ? `Run "initscope ${parentCommand} --help" to see available subcommands.`
+                : 'Run "initscope --help" to see available commands.',
+            cause: error,
+          },
+        );
+      }
     }
 
     const parentCommand = commandTokens[0];
@@ -233,6 +298,7 @@ export async function runCli(
       return EXIT_CODES.SUCCESS;
     }
 
+    validateScanOptionArguments(argv);
     await program.parseAsync([...argv], { from: 'user' });
     return getExitCode();
   } catch (error) {
