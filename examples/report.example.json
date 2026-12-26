@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "1.0",
+  "tool": {
+    "name": "InitScope",
+    "version": "0.0.0"
+  },
+  "project": {
+    "name": "acme-web-portal",
+    "commit": "a1b2c3d",
+    "branch": "main"
+  },
+  "profiles": [
+    "node",
+    "full-stack"
+  ],
+  "timestamp": "2026-12-26T16:00:00.000Z",
+  "ruleSetVersion": "0.1.0",
+  "summary": {
+    "total": 6,
+    "passed": 1,
+    "warnings": 1,
+    "errors": 1,
+    "info": 1,
+    "notApplicable": 1,
+    "notChecked": 1
+  },
+  "findings": [
+    {
+      "ruleId": "ENV001",
+      "category": "environment",
+      "status": "error",
+      "severity": "error",
+      "title": "Referenced environment variable missing from example file",
+      "message": "DATABASE_URL is referenced in application source code but is not declared in .env.example.",
+      "evidence": "Symbol DATABASE_URL referenced via process.env; absent from .env.example",
+      "file": "src/db/client.ts",
+      "line": 14,
+      "recommendation": "Declare DATABASE_URL= in .env.example using a redacted placeholder description.",
+      "confidence": "high"
+    },
+    {
+      "ruleId": "DOC001",
+      "category": "documentation",
+      "status": "warning",
+      "severity": "warning",
+      "title": "Documented npm script not found in package.json",
+      "message": "README.md instructs contributors to run \"npm run seed\", which is not defined in package.json scripts.",
+      "evidence": "Command \"npm run seed\" absent from package.json scripts",
+      "file": "README.md",
+      "line": 42,
+      "recommendation": "Update README.md or add the corresponding script entry in package.json.",
+      "confidence": "high"
+    },
+    {
+      "ruleId": "FPR001",
+      "category": "fingerprinting",
+      "status": "info",
+      "severity": "info",
+      "title": "Node.js project manifest detected",
+      "message": "Repository contains a root package.json manifest and lockfile indicating a Node.js project.",
+      "evidence": "Detected package.json and package-lock.json at repository root",
+      "file": "package.json",
+      "recommendation": "No action required; informational fingerprint signal."
+    },
+    {
+      "ruleId": "ENV002",
+      "category": "environment",
+      "status": "not_checked",
+      "severity": "warning",
+      "title": "Dynamic environment variable lookup cannot be verified statically",
+      "message": "A dynamic bracket access on process.env prevents static enumeration of the required variable name.",
+      "evidence": "Dynamic expression passed to process.env[<key>]",
+      "file": "src/config/env.ts",
+      "line": 27,
+      "recommendation": "Document dynamically accessed variable names explicitly in .env.example or initscope.config.json.",
+      "confidence": "low"
+    },
+    {
+      "ruleId": "RNT001",
+      "category": "runtime",
+      "status": "pass",
+      "severity": "error",
+      "title": "Node.js runtime declaration agrees across files",
+      "message": "The Node.js major version in .nvmrc is compatible with the engines.node field in package.json.",
+      "evidence": ".nvmrc specifies 24; package.json engines.node admits ^24.0.0 || ^26.0.0",
+      "file": ".nvmrc",
+      "line": 1,
+      "recommendation": "No action required.",
+      "confidence": "high"
+    },
+    {
+      "ruleId": "CFG001",
+      "category": "configuration",
+      "status": "not_applicable",
+      "severity": "info",
+      "title": "Java toolchain check not applicable",
+      "message": "No Maven or Gradle build files were detected in this repository.",
+      "evidence": "No pom.xml, build.gradle, or build.gradle.kts detected",
+      "recommendation": "No action required."
+    }
+  ]
+}
