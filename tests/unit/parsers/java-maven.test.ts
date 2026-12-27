@@ -175,4 +175,87 @@ describe('parseMavenPom', () => {
     expect(deepRes.truncated).toBe(true);
     expect(deepRes.diagnostics.some((d) => d.code === 'LIMIT_REACHED')).toBe(true);
   });
+
+  it('rejects malformed attribute, XML declaration, comment, and control-char POMs with valid=false and no partial metadata', () => {
+    const malformedPoms: ReadonlyArray<readonly [string, string]> = [
+      [
+        'unquoted attribute',
+        '<project attr=1><groupId>com.acme</groupId><artifactId>svc</artifactId><version>1.0</version><packaging>jar</packaging><name>Svc</name><modules><module>a</module></modules><properties><java.version>21</java.version></properties></project>',
+      ],
+      [
+        'duplicate attribute',
+        '<project a="1" a="2"><groupId>com.acme</groupId><artifactId>svc</artifactId><version>1.0</version><packaging>jar</packaging><name>Svc</name><modules><module>a</module></modules><properties><java.version>21</java.version></properties></project>',
+      ],
+      [
+        'misplaced XML declaration',
+        '<project><?xml version="1.0"?><groupId>com.acme</groupId><artifactId>svc</artifactId><version>1.0</version><properties><java.version>21</java.version></properties></project>',
+      ],
+      [
+        'invalid comment',
+        '<project><!-- bad -- comment --><groupId>com.acme</groupId><artifactId>svc</artifactId><version>1.0</version><properties><java.version>21</java.version></properties></project>',
+      ],
+      [
+        'invalid control character',
+        '<project><groupId>com.acme</groupId><artifactId>svc\u0007</artifactId><version>1.0</version><properties><java.version>21</java.version></properties></project>',
+      ],
+      [
+        'invalid character reference',
+        '<project><groupId>com.acme</groupId><artifactId>svc&#0;</artifactId><version>1.0</version><properties><java.version>21</java.version></properties></project>',
+      ],
+    ];
+
+    for (const [label, pom] of malformedPoms) {
+      const res = parseMavenPom(pom, 'pom.xml');
+      expect(res.metadata.valid, `Expected valid=false for ${label}`).toBe(false);
+      expect(
+        res.diagnostics.some((d) => d.code === 'MALFORMED_XML'),
+        `Expected MALFORMED_XML for ${label}`,
+      ).toBe(true);
+      expect(res.metadata.groupId).toBeUndefined();
+      expect(res.metadata.artifactId).toBeUndefined();
+      expect(res.metadata.version).toBeUndefined();
+      expect(res.metadata.packaging).toBeUndefined();
+      expect(res.metadata.name).toBeUndefined();
+      expect(res.metadata.modules).toEqual([]);
+      expect(Object.keys(res.metadata.properties)).toEqual([]);
+      expect(res.metadata.javaDeclarations).toEqual([]);
+    }
+  });
+
+  it('parses a full valid Maven POM with namespaces, schemaLocation, mixed quotes, comments, CDATA, entities, char refs, and self-closing tags', () => {
+    const pom = [
+      '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+      '<!-- Header comment -->',
+      '<project xmlns="http://maven.apache.org/POM/4.0.0"',
+      "         xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'",
+      '         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">',
+      '  <groupId>com.acme</groupId>',
+      '  <artifactId>app</artifactId>',
+      '  <version>2.0.0</version>',
+      '  <name><![CDATA[App & Core]]></name>',
+      '  <description>R&amp;D &#65;&#x42;</description>',
+      '  <properties>',
+      '    <java.version>21</java.version>',
+      '    <empty.prop/>',
+      '  </properties>',
+      '</project>',
+    ].join('\n');
+
+    const res = parseMavenPom(pom, 'pom.xml');
+    expect(res.metadata.valid).toBe(true);
+    expect(res.metadata.groupId).toBe('com.acme');
+    expect(res.metadata.artifactId).toBe('app');
+    expect(res.metadata.version).toBe('2.0.0');
+    expect(res.metadata.name).toBe('App & Core');
+    expect(res.metadata.javaDeclarations).toEqual([
+      {
+        kind: 'maven_property',
+        raw: '21',
+        normalizedVersion: '21',
+        resolved: true,
+        sourceProperty: 'java.version',
+      },
+    ]);
+    expect(res.diagnostics).toEqual([]);
+  });
 });

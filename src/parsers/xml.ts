@@ -22,7 +22,13 @@ const DEFAULT_MAX_XML_DEPTH = 64;
 const DEFAULT_MAX_XML_ELEMENTS = 10_000;
 
 const UNSAFE_DECLARATION_PATTERN = /<!(?:DOCTYPE|ENTITY)\b/i;
-const XML_NAME_PATTERN = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
+const XML_NCNAME_PATTERN = /^[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*$/u;
+const XML_QNAME_PATTERN =
+  /^[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*(?::[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*)?$/u;
+const XML_VERSION_PATTERN = /^1\.[0-9]+$/;
+const XML_ENCODING_PATTERN = /^[A-Za-z][A-Za-z0-9._-]*$/;
+
+type XmlFailure = { readonly ok: false; readonly diagnostic: ParserDiagnostic };
 
 function fail(
   code: 'MALFORMED_XML' | 'XML_UNSAFE_CONSTRUCT' | 'LIMIT_REACHED',
@@ -30,7 +36,7 @@ function fail(
   sourcePath: string,
   content: string,
   offset: number,
-): SafeXmlParseResult {
+): XmlFailure {
   return {
     ok: false,
     diagnostic: {
@@ -40,6 +46,50 @@ function fail(
       line: lineNumberAtOffset(content, offset),
     },
   };
+}
+
+function isValidXmlCodePoint(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
+function isXmlWhitespaceChar(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function skipXmlWhitespace(text: string, start: number, limit = text.length): number {
+  let pos = start;
+  while (pos < limit && isXmlWhitespaceChar(text[pos])) {
+    pos += 1;
+  }
+  return pos;
+}
+
+function isOnlyXmlWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isXmlWhitespaceChar(value[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findInvalidXmlCharOffset(text: string): number {
+  let pos = 0;
+  while (pos < text.length) {
+    const cp = text.codePointAt(pos);
+    if (cp === undefined || !isValidXmlCodePoint(cp)) {
+      return pos;
+    }
+    pos += cp > 0xffff ? 2 : 1;
+  }
+  return -1;
 }
 
 function decodeStandardEntities(
@@ -82,26 +132,15 @@ function decodeStandardEntities(
         out += "'";
         break;
       default: {
+        let codePoint: number | undefined;
         if (/^#\d+$/.test(entity)) {
-          const codePoint = Number.parseInt(entity.slice(1), 10);
-          if (
-            codePoint >= 0x09 &&
-            codePoint <= 0x10ffff &&
-            !(codePoint >= 0xd800 && codePoint <= 0xdfff)
-          ) {
-            out += String.fromCodePoint(codePoint);
-            break;
-          }
+          codePoint = Number.parseInt(entity.slice(1), 10);
         } else if (/^#x[0-9a-fA-F]+$/.test(entity)) {
-          const codePoint = Number.parseInt(entity.slice(2), 16);
-          if (
-            codePoint >= 0x09 &&
-            codePoint <= 0x10ffff &&
-            !(codePoint >= 0xd800 && codePoint <= 0xdfff)
-          ) {
-            out += String.fromCodePoint(codePoint);
-            break;
-          }
+          codePoint = Number.parseInt(entity.slice(2), 16);
+        }
+        if (codePoint !== undefined && isValidXmlCodePoint(codePoint)) {
+          out += String.fromCodePoint(codePoint);
+          break;
         }
         return { ok: false, entity: `&${entity};` };
       }
@@ -112,23 +151,423 @@ function decodeStandardEntities(
   return { ok: true, value: out };
 }
 
-function findTagEnd(content: string, start: number): number {
-  let quote: '"' | "'" | undefined;
-  for (let i = start; i < content.length; i += 1) {
-    const ch = content[i];
-    if (quote !== undefined) {
-      if (ch === quote) {
-        quote = undefined;
-      }
-      continue;
+function readXmlDeclPseudoAttr(
+  text: string,
+  start: number,
+  end: number,
+  expectedName: 'version' | 'encoding' | 'standalone',
+):
+  { readonly ok: true; readonly value: string; readonly nextPos: number } | { readonly ok: false } {
+  if (!text.startsWith(expectedName, start)) {
+    return { ok: false };
+  }
+  let pos = skipXmlWhitespace(text, start + expectedName.length, end);
+  if (pos >= end || text[pos] !== '=') {
+    return { ok: false };
+  }
+  pos = skipXmlWhitespace(text, pos + 1, end);
+  const quote = text[pos];
+  if (quote !== '"' && quote !== "'") {
+    return { ok: false };
+  }
+  const valueStart = pos + 1;
+  const valueEnd = text.indexOf(quote, valueStart);
+  if (valueEnd === -1 || valueEnd >= end) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    value: text.slice(valueStart, valueEnd),
+    nextPos: valueEnd + 1,
+  };
+}
+
+function parseXmlDeclaration(
+  text: string,
+  afterTarget: number,
+  end: number,
+  sourcePath: string,
+): { readonly ok: true; readonly nextOffset: number } | XmlFailure {
+  let pos = skipXmlWhitespace(text, afterTarget, end);
+  const versionAttr = readXmlDeclPseudoAttr(text, pos, end, 'version');
+  if (!versionAttr.ok || !XML_VERSION_PATTERN.test(versionAttr.value)) {
+    return fail(
+      'MALFORMED_XML',
+      'XML declaration must start with a valid version attribute (e.g. version="1.0").',
+      sourcePath,
+      text,
+      0,
+    );
+  }
+  pos = versionAttr.nextPos;
+
+  let wsStart = pos;
+  pos = skipXmlWhitespace(text, pos, end);
+  let hadWhitespace = pos > wsStart;
+  if (pos === end) {
+    return { ok: true, nextOffset: end + 2 };
+  }
+  if (!hadWhitespace) {
+    return fail(
+      'MALFORMED_XML',
+      'Missing whitespace between XML declaration attributes.',
+      sourcePath,
+      text,
+      pos,
+    );
+  }
+
+  if (text.startsWith('encoding', pos)) {
+    const encodingAttr = readXmlDeclPseudoAttr(text, pos, end, 'encoding');
+    if (!encodingAttr.ok || !XML_ENCODING_PATTERN.test(encodingAttr.value)) {
+      return fail(
+        'MALFORMED_XML',
+        'Invalid encoding attribute in XML declaration.',
+        sourcePath,
+        text,
+        pos,
+      );
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return i;
+    pos = encodingAttr.nextPos;
+    wsStart = pos;
+    pos = skipXmlWhitespace(text, pos, end);
+    hadWhitespace = pos > wsStart;
+    if (pos === end) {
+      return { ok: true, nextOffset: end + 2 };
+    }
+    if (!hadWhitespace) {
+      return fail(
+        'MALFORMED_XML',
+        'Missing whitespace between XML declaration attributes.',
+        sourcePath,
+        text,
+        pos,
+      );
     }
   }
-  return -1;
+
+  if (text.startsWith('standalone', pos)) {
+    const standaloneAttr = readXmlDeclPseudoAttr(text, pos, end, 'standalone');
+    if (!standaloneAttr.ok || (standaloneAttr.value !== 'yes' && standaloneAttr.value !== 'no')) {
+      return fail(
+        'MALFORMED_XML',
+        'Invalid standalone attribute in XML declaration.',
+        sourcePath,
+        text,
+        pos,
+      );
+    }
+    pos = skipXmlWhitespace(text, standaloneAttr.nextPos, end);
+    if (pos === end) {
+      return { ok: true, nextOffset: end + 2 };
+    }
+  }
+
+  return fail(
+    'MALFORMED_XML',
+    'Invalid or unexpected content in XML declaration.',
+    sourcePath,
+    text,
+    pos,
+  );
+}
+
+function parseProcessingInstruction(
+  text: string,
+  lt: number,
+  sourcePath: string,
+): { readonly ok: true; readonly nextOffset: number } | XmlFailure {
+  const end = text.indexOf('?>', lt + 2);
+  if (end === -1) {
+    return fail('MALFORMED_XML', 'Unclosed XML processing instruction.', sourcePath, text, lt);
+  }
+  let pos = lt + 2;
+  if (pos >= end || isXmlWhitespaceChar(text[pos])) {
+    return fail(
+      'MALFORMED_XML',
+      'XML processing instruction must begin with a valid target name.',
+      sourcePath,
+      text,
+      lt,
+    );
+  }
+  while (pos < end && !isXmlWhitespaceChar(text[pos])) {
+    pos += 1;
+  }
+  const target = text.slice(lt + 2, pos);
+  if (!XML_NCNAME_PATTERN.test(target)) {
+    return fail(
+      'MALFORMED_XML',
+      `Invalid XML processing instruction target "${target}".`,
+      sourcePath,
+      text,
+      lt,
+    );
+  }
+
+  if (target.toLowerCase() === 'xml') {
+    if (lt === 0 && target === 'xml' && pos < end && isXmlWhitespaceChar(text[pos])) {
+      return parseXmlDeclaration(text, pos, end, sourcePath);
+    }
+    return fail(
+      'MALFORMED_XML',
+      'XML declaration is only permitted once at the very start of the document with lowercase "xml".',
+      sourcePath,
+      text,
+      lt,
+    );
+  }
+
+  return { ok: true, nextOffset: end + 2 };
+}
+
+function parseComment(
+  text: string,
+  lt: number,
+  sourcePath: string,
+): { readonly ok: true; readonly nextOffset: number } | XmlFailure {
+  const end = text.indexOf('-->', lt + 4);
+  if (end === -1) {
+    return fail('MALFORMED_XML', 'Unclosed XML comment.', sourcePath, text, lt);
+  }
+  const body = text.slice(lt + 4, end);
+  if (body.includes('--') || body.endsWith('-')) {
+    return fail(
+      'MALFORMED_XML',
+      'XML comments must not contain "--" or end with "-".',
+      sourcePath,
+      text,
+      lt,
+    );
+  }
+  return { ok: true, nextOffset: end + 3 };
+}
+
+function parseOpeningTag(
+  text: string,
+  lt: number,
+  sourcePath: string,
+):
+  | {
+      readonly ok: true;
+      readonly rawName: string;
+      readonly selfClosing: boolean;
+      readonly nextOffset: number;
+    }
+  | XmlFailure {
+  let pos = lt + 1;
+  if (pos >= text.length || isXmlWhitespaceChar(text[pos])) {
+    return fail('MALFORMED_XML', 'Invalid XML element name.', sourcePath, text, lt);
+  }
+
+  while (
+    pos < text.length &&
+    !isXmlWhitespaceChar(text[pos]) &&
+    text[pos] !== '/' &&
+    text[pos] !== '>'
+  ) {
+    pos += 1;
+  }
+  const rawName = text.slice(lt + 1, pos);
+  if (!XML_QNAME_PATTERN.test(rawName)) {
+    return fail('MALFORMED_XML', 'Invalid XML element name.', sourcePath, text, lt);
+  }
+
+  const seenAttributes = new Set<string>();
+  while (pos < text.length) {
+    const wsStart = pos;
+    pos = skipXmlWhitespace(text, pos);
+    const hadWhitespace = pos > wsStart;
+
+    if (pos >= text.length) {
+      return fail('MALFORMED_XML', 'Unclosed XML opening tag.', sourcePath, text, lt);
+    }
+
+    const ch = text[pos];
+    if (ch === '>') {
+      return { ok: true, rawName, selfClosing: false, nextOffset: pos + 1 };
+    }
+    if (ch === '/') {
+      if (text[pos + 1] !== '>') {
+        return fail('MALFORMED_XML', 'Invalid self-closing XML tag syntax.', sourcePath, text, pos);
+      }
+      return { ok: true, rawName, selfClosing: true, nextOffset: pos + 2 };
+    }
+
+    if (!hadWhitespace) {
+      return fail(
+        'MALFORMED_XML',
+        'Missing whitespace before XML attribute name.',
+        sourcePath,
+        text,
+        pos,
+      );
+    }
+
+    const attrStart = pos;
+    while (pos < text.length) {
+      const aCh = text[pos];
+      if (
+        isXmlWhitespaceChar(aCh) ||
+        aCh === '=' ||
+        aCh === '/' ||
+        aCh === '>' ||
+        aCh === "'" ||
+        aCh === '"' ||
+        aCh === '<'
+      ) {
+        break;
+      }
+      pos += 1;
+    }
+
+    const attrName = text.slice(attrStart, pos);
+    if (!XML_QNAME_PATTERN.test(attrName)) {
+      return fail('MALFORMED_XML', 'Invalid XML attribute name.', sourcePath, text, attrStart);
+    }
+    if (seenAttributes.has(attrName)) {
+      return fail(
+        'MALFORMED_XML',
+        `Duplicate XML attribute "${attrName}".`,
+        sourcePath,
+        text,
+        attrStart,
+      );
+    }
+    seenAttributes.add(attrName);
+
+    pos = skipXmlWhitespace(text, pos);
+    if (pos >= text.length || text[pos] !== '=') {
+      return fail(
+        'MALFORMED_XML',
+        `Expected "=" after XML attribute "${attrName}".`,
+        sourcePath,
+        text,
+        pos,
+      );
+    }
+
+    pos = skipXmlWhitespace(text, pos + 1);
+    const quote = text[pos];
+    if (quote !== '"' && quote !== "'") {
+      return fail(
+        'MALFORMED_XML',
+        `XML attribute "${attrName}" value must be enclosed in quotes.`,
+        sourcePath,
+        text,
+        pos,
+      );
+    }
+
+    const valueStart = pos + 1;
+    pos = valueStart;
+    while (pos < text.length && text[pos] !== quote) {
+      if (text[pos] === '<') {
+        return fail(
+          'MALFORMED_XML',
+          `Unescaped "<" is not permitted inside XML attribute "${attrName}".`,
+          sourcePath,
+          text,
+          pos,
+        );
+      }
+      pos += 1;
+    }
+    if (pos >= text.length) {
+      return fail(
+        'MALFORMED_XML',
+        `Unclosed quote for XML attribute "${attrName}".`,
+        sourcePath,
+        text,
+        valueStart - 1,
+      );
+    }
+
+    const decoded = decodeStandardEntities(text.slice(valueStart, pos));
+    if (!decoded.ok) {
+      return fail(
+        'MALFORMED_XML',
+        `Unsupported or malformed XML entity "${decoded.entity}" in attribute "${attrName}".`,
+        sourcePath,
+        text,
+        valueStart,
+      );
+    }
+
+    pos += 1;
+  }
+
+  return fail('MALFORMED_XML', 'Unclosed XML opening tag.', sourcePath, text, lt);
+}
+
+function parseClosingTag(
+  text: string,
+  lt: number,
+  sourcePath: string,
+): { readonly ok: true; readonly closeName: string; readonly nextOffset: number } | XmlFailure {
+  let pos = lt + 2;
+  if (pos >= text.length || isXmlWhitespaceChar(text[pos])) {
+    return fail('MALFORMED_XML', 'Invalid XML closing tag name.', sourcePath, text, lt);
+  }
+  while (pos < text.length && !isXmlWhitespaceChar(text[pos]) && text[pos] !== '>') {
+    pos += 1;
+  }
+  const closeName = text.slice(lt + 2, pos);
+  if (!XML_QNAME_PATTERN.test(closeName)) {
+    return fail('MALFORMED_XML', 'Invalid XML closing tag name.', sourcePath, text, lt);
+  }
+  pos = skipXmlWhitespace(text, pos);
+  if (pos >= text.length || text[pos] !== '>') {
+    return fail('MALFORMED_XML', 'Invalid or unclosed XML closing tag.', sourcePath, text, lt);
+  }
+  return { ok: true, closeName, nextOffset: pos + 1 };
+}
+
+function appendCharacterData(
+  chunk: string,
+  stack: readonly MutableXmlNode[],
+  sourcePath: string,
+  text: string,
+  offset: number,
+): XmlFailure | undefined {
+  if (stack.length > 0) {
+    const cdataEndIdx = chunk.indexOf(']]>');
+    if (cdataEndIdx !== -1) {
+      return fail(
+        'MALFORMED_XML',
+        'Literal "]]>" is not permitted in XML character data.',
+        sourcePath,
+        text,
+        offset + cdataEndIdx,
+      );
+    }
+    const decoded = decodeStandardEntities(chunk);
+    if (!decoded.ok) {
+      return fail(
+        'MALFORMED_XML',
+        `Unsupported or malformed XML entity "${decoded.entity}".`,
+        sourcePath,
+        text,
+        offset,
+      );
+    }
+    const current = stack[stack.length - 1];
+    if (current !== undefined) {
+      current.text += decoded.value;
+    }
+    return undefined;
+  }
+
+  if (!isOnlyXmlWhitespace(chunk)) {
+    return fail(
+      'MALFORMED_XML',
+      'Unexpected non-whitespace text outside XML root element.',
+      sourcePath,
+      text,
+      offset,
+    );
+  }
+  return undefined;
 }
 
 function splitQualifiedName(rawName: string): {
@@ -164,8 +603,8 @@ function toXmlElement(node: MutableXmlNode): SafeXmlElement {
 }
 
 /**
- * Conservative, iterative (non-recursive) XML parser with strict XXE protection.
- * Rejects `<!DOCTYPE` and `<!ENTITY` constructs immediately and never fetches external resources.
+ * Conservative, iterative (non-recursive) XML 1.0 parser with strict well-formedness and XXE checks.
+ * Rejects `<!DOCTYPE`, `<!ENTITY`, and other `<!` declaration constructs immediately and never fetches external resources.
  */
 export function parseSafeXml(
   content: string,
@@ -187,6 +626,17 @@ export function parseSafeXml(
     );
   }
 
+  const invalidCharOffset = findInvalidXmlCharOffset(text);
+  if (invalidCharOffset !== -1) {
+    return fail(
+      'MALFORMED_XML',
+      'Invalid XML character encountered.',
+      sourcePath,
+      text,
+      invalidCharOffset,
+    );
+  }
+
   const stack: MutableXmlNode[] = [];
   let root: SafeXmlElement | undefined;
   let elementCount = 0;
@@ -195,69 +645,27 @@ export function parseSafeXml(
   while (i < text.length) {
     const lt = text.indexOf('<', i);
     if (lt === -1) {
-      const trailing = text.slice(i);
-      if (stack.length > 0) {
-        const decoded = decodeStandardEntities(trailing);
-        if (!decoded.ok) {
-          return fail(
-            'MALFORMED_XML',
-            `Unsupported or malformed XML entity "${decoded.entity}".`,
-            sourcePath,
-            text,
-            i,
-          );
-        }
-        const current = stack[stack.length - 1];
-        if (current !== undefined) {
-          current.text += decoded.value;
-        }
-      } else if (trailing.trim().length > 0) {
-        return fail(
-          'MALFORMED_XML',
-          'Unexpected non-whitespace text outside XML root.',
-          sourcePath,
-          text,
-          i,
-        );
+      const charErr = appendCharacterData(text.slice(i), stack, sourcePath, text, i);
+      if (charErr !== undefined) {
+        return charErr;
       }
       break;
     }
 
     if (lt > i) {
-      const between = text.slice(i, lt);
-      if (stack.length > 0) {
-        const decoded = decodeStandardEntities(between);
-        if (!decoded.ok) {
-          return fail(
-            'MALFORMED_XML',
-            `Unsupported or malformed XML entity "${decoded.entity}".`,
-            sourcePath,
-            text,
-            i,
-          );
-        }
-        const current = stack[stack.length - 1];
-        if (current !== undefined) {
-          current.text += decoded.value;
-        }
-      } else if (between.trim().length > 0) {
-        return fail(
-          'MALFORMED_XML',
-          'Unexpected text before or after XML root element.',
-          sourcePath,
-          text,
-          i,
-        );
+      const charErr = appendCharacterData(text.slice(i, lt), stack, sourcePath, text, i);
+      if (charErr !== undefined) {
+        return charErr;
       }
     }
 
     // Comment <!-- ... -->
     if (text.startsWith('<!--', lt)) {
-      const end = text.indexOf('-->', lt + 4);
-      if (end === -1) {
-        return fail('MALFORMED_XML', 'Unclosed XML comment.', sourcePath, text, lt);
+      const comment = parseComment(text, lt, sourcePath);
+      if (!comment.ok) {
+        return comment;
       }
-      i = end + 3;
+      i = comment.nextOffset;
       continue;
     }
 
@@ -284,28 +692,27 @@ export function parseSafeXml(
       continue;
     }
 
-    // Processing instruction <? ... ?>
+    // Processing instruction <? ... ?> or XML declaration <?xml ...?>
     if (text.startsWith('<?', lt)) {
-      const end = text.indexOf('?>', lt + 2);
-      if (end === -1) {
-        return fail('MALFORMED_XML', 'Unclosed XML processing instruction.', sourcePath, text, lt);
+      const pi = parseProcessingInstruction(text, lt, sourcePath);
+      if (!pi.ok) {
+        return pi;
       }
-      i = end + 2;
+      i = pi.nextOffset;
       continue;
     }
 
     // Closing tag </name>
     if (text.startsWith('</', lt)) {
-      const end = findTagEnd(text, lt + 2);
-      if (end === -1) {
-        return fail('MALFORMED_XML', 'Unclosed XML closing tag.', sourcePath, text, lt);
+      const closeTag = parseClosingTag(text, lt, sourcePath);
+      if (!closeTag.ok) {
+        return closeTag;
       }
-      const closeName = text.slice(lt + 2, end).trim();
       const openNode = stack.pop();
-      if (openNode === undefined || openNode.rawName !== closeName) {
+      if (openNode === undefined || openNode.rawName !== closeTag.closeName) {
         return fail(
           'MALFORMED_XML',
-          `Mismatched XML closing tag "</${closeName}>".`,
+          `Mismatched XML closing tag "</${closeTag.closeName}>".`,
           sourcePath,
           text,
           lt,
@@ -317,7 +724,7 @@ export function parseSafeXml(
       } else {
         stack[stack.length - 1]?.children.push(element);
       }
-      i = end + 1;
+      i = closeTag.nextOffset;
       continue;
     }
 
@@ -333,21 +740,9 @@ export function parseSafeXml(
     }
 
     // Opening or self-closing tag
-    const end = findTagEnd(text, lt + 1);
-    if (end === -1) {
-      return fail('MALFORMED_XML', 'Unclosed XML opening tag.', sourcePath, text, lt);
-    }
-
-    let inner = text.slice(lt + 1, end).trim();
-    const selfClosing = inner.endsWith('/');
-    if (selfClosing) {
-      inner = inner.slice(0, -1).trim();
-    }
-
-    const nameMatch = /^([^\s/>]+)/.exec(inner);
-    const rawName = nameMatch?.[1];
-    if (rawName === undefined || !XML_NAME_PATTERN.test(rawName)) {
-      return fail('MALFORMED_XML', 'Invalid XML element name.', sourcePath, text, lt);
+    const openTag = parseOpeningTag(text, lt, sourcePath);
+    if (!openTag.ok) {
+      return openTag;
     }
 
     if (stack.length === 0 && root !== undefined) {
@@ -382,16 +777,16 @@ export function parseSafeXml(
       );
     }
 
-    const { prefix, localName } = splitQualifiedName(rawName);
+    const { prefix, localName } = splitQualifiedName(openTag.rawName);
     const node: MutableXmlNode = {
-      rawName,
+      rawName: openTag.rawName,
       localName,
       ...(prefix !== undefined ? { prefix } : {}),
       text: '',
       children: [],
     };
 
-    if (selfClosing) {
+    if (openTag.selfClosing) {
       const element = toXmlElement(node);
       if (stack.length === 0) {
         root = element;
@@ -402,7 +797,7 @@ export function parseSafeXml(
       stack.push(node);
     }
 
-    i = end + 1;
+    i = openTag.nextOffset;
   }
 
   if (stack.length > 0) {
