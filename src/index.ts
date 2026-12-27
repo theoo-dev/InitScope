@@ -15,3 +15,4 @@ export function isSupportedNodeVersion(version: string): boolean {
 export * from './core/domain/index.js';
 export * from './core/reports/index.js';
 export * from './core/discovery/index.js';
+export * from './core/fingerprint/index.js';

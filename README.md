@@ -7,11 +7,61 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 0 — Project Setup and Engineering Contract:** `COMPLETE / MERGED`
 - **Phase 1 — CLI Shell and Command Contract:** `COMPLETE / MERGED`
 - **Phase 2 — Core Domain and Report Contracts:** `COMPLETE / MERGED`
-- **Phase 3 — Safe Repository Discovery and File Inventory:** `IN PROGRESS`
+- **Phase 3 — Safe Repository Discovery and File Inventory:** `COMPLETE / MERGED`
+- **Phase 4 — Fingerprinting and Profile Selection:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, and bounded read-only repository discovery layer are implemented. Repository fingerprinting, profile selection, ecosystem parsers, validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, and inventory-based fingerprinting and profile-selection layer are implemented. Ecosystem metadata parsers, validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Repository Fingerprinting and Profile Selection (Phase 4)
+
+Exported from `src/core/fingerprint` and re-exported from `src/index.ts` (purely consumes Phase 3 `DiscoveryResult`; independent of Commander.js and CLI presentation):
+
+- **`fingerprintRepository(discovery)`** — Produces deterministic, evidence-backed `RepositoryFingerprintSignal[]`, per-ecosystem summaries (`node`, `php`, `java`), `hasContainerSignals` (presence-only), preserved `discoveryDiagnostics`, `ambiguities`, and `limitations`. Performs **no** direct filesystem reads, **no** manifest content parsing (deferred to Phase 5), and **no** `.env` inspection.
+- **`selectProfiles(fingerprint, options?)`** — Selects concrete repository profiles (`node`, `php`, `java`, `full-stack`, `library`, `generic`) in either `automatic` mode (default / `requestedProfile: 'auto'`) or `explicit` mode.
+- **`listProfiles()`**, **`getProfileDefinition(id)`**, **`isProfileId(value)`** — Registry for the seven approved profile IDs: `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` (rejects unsupported IDs including deferred `containerized`).
+
+### Evidence Tiers and Confirmation Rules
+
+- **Node.js:** strong (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`); moderate (`.nvmrc`, `.node-version`, recognized framework configs such as `next.config.*`, `nuxt.config.*`, `vite.config.*`, `angular.json`, `nest-cli.json`, `svelte.config.*`, `astro.config.*`, `gatsby-config.{js,ts}`, `remix.config.*`); weak (`tsconfig.json`, library packaging markers `.npmignore`, `api-extractor.json`, `jsr.json`/`.jsonc`, `rollup.config.{js,mjs,cjs,ts}`, `tsup.config.{js,mjs,cjs,ts}`, `unbuild.config.{js,mjs,cjs,ts}`, aggregated JS/TS source files excluding matched framework/library/generic configs).
+- **PHP:** strong (`composer.json`, `composer.lock`); moderate (`.php-version`, `symfony.lock`, `wp-config-sample.php`, and `artisan` paired with a sibling `composer.json`); weak (isolated `artisan`, aggregated `.php` source files excluding `wp-config-sample.php`).
+- **Java:** strong (`pom.xml`, `build.gradle`, `build.gradle.kts`); moderate (`settings.gradle`, `settings.gradle.kts`, Maven/Gradle wrapper files with path-segment boundaries); weak (aggregated `.java` source files).
+- **Docker (presence-only, FR-009 deferred):** `Dockerfile`, `Dockerfile.<variant>`, `<name>.dockerfile` (excluding doc/backup extensions like `.txt`/`.md`/`.bak`), and `docker-compose.yml`/`.yaml`, `compose.yml`/`.yaml`, `docker-compose.<variant>.yml`/`.yaml`, `compose.<variant>.yml`/`.yaml` emit `container_file` signals with `ecosystem: 'docker'` and `hasContainerSignals: true`. They never confirm a primary ecosystem or activate `containerized`.
+- **Generic (always weak — never confirms Node.js, PHP, or Java):**
+  - Documentation (`documentation`): `README`, `README.md`, `README.markdown`, `README.txt`, `README.rst`, `CONTRIBUTING`, `CONTRIBUTING.md`, `CONTRIBUTING.markdown`, `CONTRIBUTING.txt`, `CONTRIBUTING.rst`, `CHANGELOG.md`, `LICENSE`, `LICENSE.md`, `LICENSE.txt`.
+  - Generic project manifests (`manifest`): `Makefile`, `GNUmakefile`, `Justfile`, `Taskfile.yml`/`.yaml`, `CMakeLists.txt`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `Gemfile`, `initscope.config.json`.
+  - Safe configuration files (`config_file`): `.gitignore`, `.gitattributes`, `.editorconfig`, `.env.example`/`.sample`/`.template`, Prettier/ESLint/Biome configs, aggregated `.github/workflows/*.{yml,yaml}`, and deployment configs (`Procfile`, `vercel.json`, `netlify.toml`, `fly.toml`, `render.yaml`, `serverless.yml`/`.yaml`, `app.yaml`). Actual `.env` files are never signaled or read.
+  - Common top-level directories (`directory_structure`): one bounded signal per recognized directory (`src`, `app`, `apps`, `lib`, `packages`, `services`, `tests`, `test`, `docs`).
+
+### Evidence Confirmation & Conflict Policy
+
+- An ecosystem is **confirmed** when it has at least **`1` strong signal** OR at least **`2` moderate signals from distinct evidence categories** (`moderateCategoryCount >= 2`).
+- Correlated moderate files in the same category do **not** confirm an ecosystem on their own:
+  - `.nvmrc` + `.node-version` (2 runtime files, 1 category) → **not confirmed** (`ambiguous: true`).
+  - `mvnw` + `mvnw.cmd` + `maven-wrapper.properties` (3 wrapper files, 1 category) → **not confirmed** (`ambiguous: true`).
+  - `next.config.mjs` + `vite.config.ts` (2 framework markers, 1 category) → **not confirmed** (`ambiguous: true`).
+  - `.nvmrc` + `vite.config.ts` (runtime + framework marker, 2 categories) → **confirmed** (`confidence: 'medium'`).
+- **Same-directory conflicts:** multiple distinct Node.js lockfiles or both Maven and Gradle build files in the same directory preserve `detected: true` while setting `ambiguous: true`, capping ecosystem/selection confidence at `medium`, and recording the conflict in `ambiguities`. Separate subproject directories in a monorepo do not trigger a conflict.
+- Signal IDs follow `${ecosystem}:${kind}:${value}:${source}` using normalized repository-relative POSIX paths (matched case-insensitively on filenames and directory segments used in wrapper/companion checks, while preserving original path casing).
+
+### Library vs. Application Classification & Profile Selection
+
+- **Project classification (`projectClassification`):** `application`, `library`, `full-stack`, or `unknown`.
+  - **Multiple confirmed ecosystems:** `full-stack`; automatic selection returns `[...detected, 'full-stack']` with `primaryProfile: 'full-stack'`. Repeated manifests of the same ecosystem do not count as multiple ecosystems.
+  - **Single confirmed ecosystem + library packaging marker(s) without deployable app markers:** `library` (`confidence: 'medium'`); automatic selection returns `[eco, 'library']` with `primaryProfile: 'library'`. _(Currently only Node.js defines inventory-only library packaging markers; PHP and Java cannot auto-classify as `library` prior to Phase 5 manifest parsing.)_
+  - **Single confirmed ecosystem + deployable app markers** (matching ecosystem framework markers, Docker/Compose files, `index.html`, `public/index.html`, `public/index.php` for PHP, or deployment configs) **without library markers:** `application` (`confidence: 'medium'`); automatic selection returns `[eco]`.
+  - **Both library and application markers:** `unknown` (`confidence: 'low'`, `ambiguous: true`) with an ambiguity note; automatic selection returns `[eco]` without selecting `library`.
+  - **Neither marker set (e.g., manifest + source files only):** `unknown` (`confidence: 'low'`, `ambiguous: false`); automatic selection returns `[eco]` and never guesses `library`.
+- **No confirmed ecosystem:** falls back to `['generic']` (`confidence: 'low'`).
+- **Explicit profile override:** honors any concrete profile (`node`, `php`, `java`, `full-stack`, `library`, `generic`) without letting automatic detection override it; lowers confidence to `low` and records a mismatch ambiguity when primary ecosystems lack evidence or `full-stack` has fewer than two confirmed ecosystems.
+- **Phase 3 integration:** symlinks (`isSymlink: true`) and malformed inventory entries are excluded from evidence; excluded/gitignored files are already absent from discovery; incomplete discovery (`complete: false`) caps signal and selection confidence at `medium` and preserves `discoveryDiagnostics`.
+
+### Phase 4 Limitations and Proposed Deferral
+
+- **Inventory-only fingerprinting (proposed Phase 5 refinement for owner approval):** Phase 4 does not parse manifest contents (`package.json` `exports`/`main`/`bin`/`private`, `composer.json` `type`, `pom.xml` packaging, runtime versions, scripts, or dependencies). Repositories that contain only a manifest and source files cannot be reliably distinguished as reusable library vs. deployable application from filenames alone; refining `projectClassification` with parsed manifest metadata is deferred to Phase 5 pending owner approval.
+- Dockerfile/Compose relationship checks and the `containerized` profile remain deferred (FR-009).
+- `initscope scan [path]` remains `NOT_IMPLEMENTED` (CLI integration belongs to a later phase).
 
 ## Safe Repository Discovery and File Inventory (Phase 3)
 
@@ -148,7 +198,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No repository fingerprinting, profile selection, ecosystem parsers, environment/doc/config validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
+- No ecosystem metadata parsers, environment/doc/config validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
 - FR-009 (Dockerfile and Docker Compose relationship checks) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
