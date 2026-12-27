@@ -25,7 +25,6 @@ const UNSAFE_DECLARATION_PATTERN = /<!(?:DOCTYPE|ENTITY)\b/i;
 const XML_NCNAME_PATTERN = /^[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*$/u;
 const XML_QNAME_PATTERN =
   /^[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*(?::[A-Za-z_\p{L}][A-Za-z0-9_.\-\p{L}\p{N}]*)?$/u;
-const XML_VERSION_PATTERN = /^1\.[0-9]+$/;
 const XML_ENCODING_PATTERN = /^[A-Za-z][A-Za-z0-9._-]*$/;
 
 type XmlFailure = { readonly ok: false; readonly diagnostic: ParserDiagnostic };
@@ -190,10 +189,10 @@ function parseXmlDeclaration(
 ): { readonly ok: true; readonly nextOffset: number } | XmlFailure {
   let pos = skipXmlWhitespace(text, afterTarget, end);
   const versionAttr = readXmlDeclPseudoAttr(text, pos, end, 'version');
-  if (!versionAttr.ok || !XML_VERSION_PATTERN.test(versionAttr.value)) {
+  if (!versionAttr.ok || versionAttr.value !== '1.0') {
     return fail(
       'MALFORMED_XML',
-      'XML declaration must start with a valid version attribute (e.g. version="1.0").',
+      'XML declaration must start with version="1.0".',
       sourcePath,
       text,
       0,

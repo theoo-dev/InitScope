@@ -132,6 +132,8 @@ describe('parseSafeXml', () => {
       // Multiple XML declarations
       ['duplicate xml decl', '<?xml version="1.0"?><?xml version="1.0"?><project/>'],
       // Invalid XML declaration attributes
+      ['unsupported xml version 1.1', '<?xml version="1.1"?><project/>'],
+      ['unsupported xml version 1.9', '<?xml version="1.9"?><project/>'],
       ['unsupported xml version 2.0', '<?xml version="2.0"?><project/>'],
       ['xml decl missing version', '<?xml encoding="UTF-8"?><project/>'],
       ['xml decl unknown attr', '<?xml version="1.0" foo="bar"?><project/>'],
