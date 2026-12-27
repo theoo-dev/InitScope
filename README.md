@@ -7,11 +7,45 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 0 — Project Setup and Engineering Contract:** `COMPLETE / MERGED`
 - **Phase 1 — CLI Shell and Command Contract:** `COMPLETE / MERGED`
 - **Phase 2 — Core Domain and Report Contracts:** `COMPLETE / MERGED`
-- **Phase 3 — Safe Repository Discovery and File Inventory:** `IN PROGRESS`
+- **Phase 3 — Safe Repository Discovery and File Inventory:** `COMPLETE / MERGED`
+- **Phase 4 — Fingerprinting and Profile Selection:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, and bounded read-only repository discovery layer are implemented. Repository fingerprinting, profile selection, ecosystem parsers, validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, and inventory-based fingerprinting and profile-selection layer are implemented. Ecosystem metadata parsers, validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Repository Fingerprinting and Profile Selection (Phase 4)
+
+Exported from `src/core/fingerprint` and re-exported from `src/index.ts` (purely consumes Phase 3 `DiscoveryResult`; independent of Commander.js and CLI presentation):
+
+- **`fingerprintRepository(discovery)`** — Produces deterministic, evidence-backed `RepositoryFingerprintSignal[]`, per-ecosystem summaries (`node`, `php`, `java`), `hasContainerSignals` (presence-only), preserved `discoveryDiagnostics`, `ambiguities`, and `limitations`. Performs **no** direct filesystem reads, **no** manifest content parsing (deferred to Phase 5), and **no** `.env` inspection.
+- **`selectProfiles(fingerprint, options?)`** — Selects concrete repository profiles (`node`, `php`, `java`, `full-stack`, `library`, `generic`) in either `automatic` mode (default / `requestedProfile: 'auto'`) or `explicit` mode.
+- **`listProfiles()`**, **`getProfileDefinition(id)`**, **`isProfileId(value)`** — Registry for the seven approved profile IDs: `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` (rejects unsupported IDs including deferred `containerized`).
+
+### Evidence Tiers and Confirmation Rules
+
+- **Node.js:** strong (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`); moderate (`.nvmrc`, `.node-version`, recognized framework configs such as `next.config.*`, `nuxt.config.*`, `vite.config.*`, `angular.json`, `nest-cli.json`, `svelte.config.*`, `astro.config.*`, `gatsby-config.{js,ts}`, `remix.config.*`); weak (`tsconfig.json`, aggregated JS/TS source files excluding matched framework configs).
+- **PHP:** strong (`composer.json`, `composer.lock`); moderate (`.php-version`, `symfony.lock`, `wp-config-sample.php`, and `artisan` paired with a sibling `composer.json`); weak (isolated `artisan`, aggregated `.php` source files excluding `wp-config-sample.php`).
+- **Java:** strong (`pom.xml`, `build.gradle`, `build.gradle.kts`); moderate (`settings.gradle`, `settings.gradle.kts`, Maven/Gradle wrapper files); weak (aggregated `.java` source files).
+- **Docker (presence-only, FR-009 deferred):** `Dockerfile`, `Dockerfile.<variant>`, `<name>.dockerfile` (excluding doc/backup extensions like `.txt`/`.md`/`.bak`), and `docker-compose.yml`/`.yaml`, `compose.yml`/`.yaml`, `docker-compose.<variant>.yml`/`.yaml`, `compose.<variant>.yml`/`.yaml` emit `container_file` signals with `ecosystem: 'docker'` and `hasContainerSignals: true`. They never confirm a primary ecosystem or activate `containerized`.
+- **Generic:** exact documentation filenames (`README`, `README.md`, `README.txt`, `README.rst`, `CONTRIBUTING`, `CONTRIBUTING.md`, `CONTRIBUTING.txt`) emit weak `documentation` signals.
+
+An ecosystem is **confirmed** when it has at least `1` strong signal or at least `2` moderate signals. Weak-only or single-moderate evidence is marked **ambiguous** rather than confirmed. Signal IDs follow `${ecosystem}:${kind}:${value}:${source}` using normalized repository-relative POSIX paths (matched case-insensitively on filenames and directory segments used in wrapper/companion checks, while preserving original path casing).
+
+### Profile Selection Rules
+
+- **Single confirmed ecosystem:** automatically selects `['node']`, `['php']`, or `['java']`.
+- **Multiple confirmed ecosystems (mixed/monorepo):** automatically selects `full-stack` alongside each confirmed ecosystem (e.g., `['node', 'php', 'full-stack']`). Repeated manifests of the same ecosystem are preserved in `signals`/`evidencePaths` without being counted as multiple ecosystems.
+- **No confirmed ecosystem (empty, docs-only, Docker-only, weak-only, or ambiguous):** falls back to `['generic']` with `confidence: 'low'` and explains ambiguity notes.
+- **Explicit profile override:** honors any concrete profile (`node`, `php`, `java`, `full-stack`, `library`, `generic`) without letting automatic detection override it; records mismatch notes in `ambiguities` when detected evidence differs.
+- **Phase 3 integration:** symlinks (`isSymlink: true`) and malformed inventory entries are excluded from evidence; excluded/gitignored files are already absent from discovery; incomplete discovery (`complete: false`) caps signal and selection confidence at `medium` and preserves `discoveryDiagnostics`.
+
+### Phase 4 Limitations and Deferred Work
+
+- Inventory-only: does not parse manifest contents (`package.json`, `composer.json`, `pom.xml`, `build.gradle`), runtime versions, scripts, or dependencies (Phase 5).
+- Automatic `library` profile inference is not performed from inventory alone; `library` is available via explicit selection.
+- Dockerfile/Compose relationship checks and the `containerized` profile remain deferred (FR-009).
+- `initscope scan [path]` remains `NOT_IMPLEMENTED` (CLI integration belongs to a later phase).
 
 ## Safe Repository Discovery and File Inventory (Phase 3)
 

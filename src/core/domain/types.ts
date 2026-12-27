@@ -44,7 +44,8 @@ export type FingerprintSignalKind =
   | 'build_file'
   | 'wrapper'
   | 'documentation'
-  | 'container_file';
+  | 'container_file'
+  | 'source_file';
 
 export interface FingerprintSignal {
   readonly kind: FingerprintSignalKind;
