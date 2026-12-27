@@ -8,11 +8,45 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 1 — CLI Shell and Command Contract:** `COMPLETE / MERGED`
 - **Phase 2 — Core Domain and Report Contracts:** `COMPLETE / MERGED`
 - **Phase 3 — Safe Repository Discovery and File Inventory:** `COMPLETE / MERGED`
-- **Phase 4 — Fingerprinting and Profile Selection:** `IN PROGRESS`
+- **Phase 4 — Fingerprinting and Profile Selection:** `COMPLETE / MERGED`
+- **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, and inventory-based fingerprinting and profile-selection layer are implemented. Ecosystem metadata parsers, validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, and safe read-only ecosystem metadata parsers are implemented. Environment/doc/config validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Ecosystem Parsers and Normalized Metadata (Phase 5)
+
+Exported from `src/parsers` and re-exported from `src/index.ts` (independent of Commander.js and CLI presentation; zero new dependencies added):
+
+- **`parseRepositoryMetadata(discovery, fingerprint?, options?)`** — Orchestrates bounded, deterministic parsing across discovered subprojects, preserving per-project repository-relative POSIX `sourcePath` and `directory`. Every content read goes strictly through Phase 3 `readRepositoryTextFile`; lockfile contents, wrapper scripts (`mvnw`/`gradlew`), and `.env`/credential files are **never** opened or read.
+- **Pure parsers (text-in, metadata-out):**
+  - `parsePackageJson` / `parseNodeRuntimeFile` — extracts `name`, `version`, `description`, `type`, `private`, `engines.node`, `packageManager`, **script names only** (command strings excluded), entry-point/export/bin metadata, and `.nvmrc`/`.node-version` literals or unresolved aliases (`lts/*`, `node`, etc.). Node lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`) are tracked from inventory only.
+  - `parseComposerJson` / `parsePhpRuntimeFile` — extracts `name`, explicit `type`, `description`, `require.php` constraint verbatim, `config.platform.php`, **script names only**, PSR-4/PSR-0 autoload namespaces, `bin` presence, and `.php-version` literals. `composer.lock` is tracked from inventory only.
+  - `parseSafeXml` / `parseMavenPom` — iterative (non-recursive), zero-dependency XML parser rejecting `<!DOCTYPE` and `<!ENTITY` constructs immediately (`XML_UNSAFE_CONSTRUCT`; zero external DTD/entity resolution) with depth (`64`) and element (`10,000`) bounds (exceeding XML limits emits `LIMIT_REACHED` and sets `truncated: true`). Extracts coordinates, `packaging`, `modules`, bounded `<properties>`, compiler/property Java versions (single-hop `${prop}` resolution; unresolved references marked `DYNAMIC_DECLARATION`), and `maven-compiler-plugin` / `maven-toolchains-plugin` declarations (tagging `<pluginManagement>` entries with `sourceProperty: 'pluginManagement'`).
+  - `parseGradleBuild` — conservative static parser for Groovy (`build.gradle`) and Kotlin (`build.gradle.kts`) DSLs stripping nested block comments and line comments safely while preserving strings; extracts literal/backticked plugins (including `apply plugin:` and `apply(plugin = ...)`), `sourceCompatibility`, `targetCompatibility`, `options.release`, and `JavaLanguageVersion.of(...)`. Dynamic/variable expressions are preserved as unresolved (`DYNAMIC_DECLARATION`).
+  - `parseWrapperProperties` — extracts Maven/Gradle wrapper `distributionUrl` (stripping any embedded credentials, query strings, and fragments) and recognizable distribution version from `.mvn/wrapper/maven-wrapper.properties` and `gradle/wrapper/gradle-wrapper.properties`. Never reads or runs `mvnw`/`gradlew`. Tracks `skipped_due_to_limit` separately from `unreadable_properties` and `missing_properties`.
+  - `parseMarkdownDocument` — bounded structural reader for Markdown `README` and `CONTRIBUTING` files (extensionless, `.md`, `.markdown` only — `.txt`/`.rst` are skipped) extracting `title`, nested ATX headings (ignoring headings inside fences), fenced code-block metadata/language/line ranges, and unclosed-fence diagnostics (`UNCLOSED_CODE_FENCE`). Does **not** store raw document text or validate/execute documented commands.
+- **`refineProjectClassification(fingerprint, metadata)`** — Conservatively refines Phase 4's `projectClassification` using parsed manifest declarations without mutating `fingerprint`: Node `exports`/`main`/`module`/`types` vs. `bin` (`private: true` alone stays `unknown`), PHP explicit `type: "library"` vs. `"project"`, Java Gradle `java-library` vs. app plugins and Maven `war`/`ear` (`jar` alone stays `unknown`), marking conflicts between inventory and manifest metadata as `unknown` + `ambiguous: true`.
+
+### Parser Resource Limits (`DEFAULT_PARSER_LIMITS`)
+
+| Limit                   | Default             | Rationale                                                        |
+| ----------------------- | ------------------- | ---------------------------------------------------------------- |
+| `maxMetadataFiles`      | `100`               | Caps parsed manifests, runtime files, and wrapper properties     |
+| `maxAggregateBytes`     | `4,194,304` (4 MiB) | Bounds total bytes read across all metadata files in one pass    |
+| `maxFileSizeBytes`      | `524,288` (512 KiB) | Per-file cap forwarded to `readRepositoryTextFile`               |
+| `maxMarkdownDocuments`  | `25`                | Caps README/CONTRIBUTING documents parsed                        |
+| `maxEntriesPerDocument` | `200`               | Caps script names, export keys, properties, headings, and blocks |
+| `maxDiagnostics`        | `500`               | Bounds parser diagnostic records (`diagnosticsSuppressed` track) |
+
+Candidate files are ordered by `(depth, ordinalPath)` before applying budgets; exceeding file, byte, Markdown, per-document entry, or XML complexity limits sets `truncated: true`, records `truncatedReasons`, and emits `LIMIT_REACHED` (subject to `maxDiagnostics`). Exceeding `maxDiagnostics` suppresses further diagnostic records without emitting `LIMIT_REACHED`, incrementing `stats.diagnosticsSuppressed` and recording a summary limitation.
+
+### Phase 5 Limitations and Deferred Work
+
+- Static, conservative parsing: unresolved Maven parent/external properties, dynamic Gradle expressions, and runtime aliases (`lts/*`) are reported as `DYNAMIC_DECLARATION` rather than guessed.
+- No dependency installation, script execution, wrapper execution, or remote POM/schema fetching.
+- No validation findings yet: Phase 6 (environment consistency), Phase 7 (documentation command checks), Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
 
 ## Repository Fingerprinting and Profile Selection (Phase 4)
 
@@ -198,7 +232,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No ecosystem metadata parsers, environment/doc/config validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
+- No environment/doc/config validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
 - FR-009 (Dockerfile and Docker Compose relationship checks) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
