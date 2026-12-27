@@ -32,6 +32,22 @@ function confidenceForEcosystems(
   return fingerprint.discoveryIncomplete ? minConfidence(lowest, 'medium') : lowest;
 }
 
+function appendConflictReasonIfAny(
+  reasons: string[],
+  fingerprint: FingerprintResult,
+  ecosystems: readonly PrimaryEcosystem[],
+): void {
+  if (
+    ecosystems.some(
+      (eco) => fingerprint.ecosystems.find((entry) => entry.ecosystem === eco)?.ambiguous,
+    )
+  ) {
+    reasons.push(
+      'Conflicting package-manager or build-tool indicators reduced selection confidence.',
+    );
+  }
+}
+
 export function selectProfiles(
   fingerprint: FingerprintResult,
   options: ProfileSelectionOptions = {},
@@ -65,7 +81,7 @@ export function selectProfiles(
       );
     } else if (explicitProfile === 'library') {
       reasons.push(
-        'Automatic library inference is not performed from inventory alone; honoring explicit "library" selection.',
+        'Honoring explicit "library" selection; manifest metadata confirmation (exports, main, bin, private, composer type) is deferred to Phase 5.',
       );
     }
 
@@ -133,6 +149,27 @@ export function selectProfiles(
     if (single !== undefined) {
       const confidence = confidenceForEcosystems(fingerprint, [single]);
       reasons.push(`Confirmed single supported ecosystem: ${formatEcosystemList([single])}.`);
+      appendConflictReasonIfAny(reasons, fingerprint, [single]);
+
+      if (fingerprint.projectClassification.projectType === 'library') {
+        const libConfidence = minConfidence(
+          confidence,
+          fingerprint.projectClassification.confidence,
+        );
+        reasons.push(...fingerprint.projectClassification.reasons);
+        return {
+          mode: 'automatic',
+          requestedProfile: 'auto',
+          primaryProfile: 'library',
+          selectedProfiles: toConcreteProfiles([single, 'library']),
+          detectedEcosystems: [single],
+          confidence: libConfidence,
+          explanation: `Automatically selected profile "library" alongside "${single}" based on inventory-only library packaging markers (manifest confirmation deferred to Phase 5).`,
+          reasons,
+          ambiguities: [...new Set(ambiguities)].sort(compareOrdinal),
+        };
+      }
+
       return {
         mode: 'automatic',
         requestedProfile: 'auto',
@@ -151,6 +188,7 @@ export function selectProfiles(
   reasons.push(
     `Confirmed multiple supported ecosystems (${formatEcosystemList(detected)}); applying "full-stack" alongside individual ecosystem profiles.`,
   );
+  appendConflictReasonIfAny(reasons, fingerprint, detected);
 
   return {
     mode: 'automatic',

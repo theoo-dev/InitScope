@@ -13,6 +13,22 @@ export const EVIDENCE_STRENGTHS = ['strong', 'moderate', 'weak'] as const;
 
 export type EvidenceStrength = (typeof EVIDENCE_STRENGTHS)[number];
 
+export const REPOSITORY_PROJECT_TYPES = [
+  'application',
+  'library',
+  'full-stack',
+  'unknown',
+] as const;
+
+export type RepositoryProjectType = (typeof REPOSITORY_PROJECT_TYPES)[number];
+
+export interface ProjectClassification {
+  readonly projectType: RepositoryProjectType;
+  readonly confidence: FindingConfidence;
+  readonly ambiguous: boolean;
+  readonly reasons: readonly string[];
+}
+
 export type ConcreteProfileId = Exclude<ProfileId, 'auto'>;
 
 export interface RepositoryFingerprintSignal extends FingerprintSignal {
@@ -30,6 +46,7 @@ export interface EcosystemEvidenceSummary {
   readonly confidence: FindingConfidence;
   readonly strongSignalCount: number;
   readonly moderateSignalCount: number;
+  readonly moderateCategoryCount: number;
   readonly weakSignalCount: number;
   readonly evidencePaths: readonly string[];
 }
@@ -38,6 +55,7 @@ export interface FingerprintResult {
   readonly signals: readonly RepositoryFingerprintSignal[];
   readonly ecosystems: readonly EcosystemEvidenceSummary[];
   readonly detectedEcosystems: readonly PrimaryEcosystem[];
+  readonly projectClassification: ProjectClassification;
   /** Presence-only indicator; Dockerfile/Compose relationship checks are deferred (FR-009). */
   readonly hasContainerSignals: boolean;
   readonly discoveryIncomplete: boolean;

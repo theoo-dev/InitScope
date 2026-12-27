@@ -78,6 +78,7 @@ describe('fingerprintRepository', () => {
       confidence: 'high',
       strongSignalCount: 2,
       moderateSignalCount: 2,
+      moderateCategoryCount: 2,
       weakSignalCount: 2,
       evidencePaths: [
         '.nvmrc',
@@ -232,16 +233,302 @@ describe('fingerprintRepository', () => {
     }
   });
 
-  it('reports ambiguity when conflicting lockfiles or build tools coexist in the same directory', () => {
+  it('reports ambiguity and downgrades confidence when conflicting lockfiles or build tools coexist in the same directory', () => {
     const lockConflict = fingerprintRepository(
       makeDiscovery(['package.json', 'package-lock.json', 'pnpm-lock.yaml']),
     );
     expect(lockConflict.detectedEcosystems).toEqual(['node']);
+    expect(lockConflict.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: true,
+      ambiguous: true,
+      confidence: 'medium',
+    });
     expect(lockConflict.ambiguities.some((a) => a.toLowerCase().includes('lockfile'))).toBe(true);
 
     const javaConflict = fingerprintRepository(makeDiscovery(['pom.xml', 'build.gradle']));
     expect(javaConflict.detectedEcosystems).toEqual(['java']);
+    expect(javaConflict.ecosystems.find((e) => e.ecosystem === 'java')).toMatchObject({
+      detected: true,
+      ambiguous: true,
+      confidence: 'medium',
+    });
     expect(javaConflict.ambiguities.some((a) => a.toLowerCase().includes('maven'))).toBe(true);
+
+    const monorepoSeparateDirs = fingerprintRepository(
+      makeDiscovery([
+        'apps/a/package.json',
+        'apps/a/package-lock.json',
+        'apps/b/package.json',
+        'apps/b/pnpm-lock.yaml',
+      ]),
+    );
+    expect(monorepoSeparateDirs.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: true,
+      ambiguous: false,
+      confidence: 'high',
+    });
+  });
+
+  it('requires independent moderate evidence categories rather than correlated duplicate signals', () => {
+    // Correlated runtime files (.nvmrc + .node-version) -> NOT confirmed
+    const correlatedRuntime = fingerprintRepository(makeDiscovery(['.nvmrc', '.node-version']));
+    expect(correlatedRuntime.detectedEcosystems).toEqual([]);
+    expect(correlatedRuntime.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 2,
+      moderateCategoryCount: 1,
+    });
+
+    // Multiple framework markers -> NOT confirmed
+    const multiFrameworkNode = fingerprintRepository(
+      makeDiscovery(['next.config.mjs', 'vite.config.ts']),
+    );
+    expect(multiFrameworkNode.detectedEcosystems).toEqual([]);
+    expect(multiFrameworkNode.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 2,
+      moderateCategoryCount: 1,
+    });
+
+    const multiFrameworkPhp = fingerprintRepository(
+      makeDiscovery(['symfony.lock', 'wp-config-sample.php']),
+    );
+    expect(multiFrameworkPhp.detectedEcosystems).toEqual([]);
+    expect(multiFrameworkPhp.ecosystems.find((e) => e.ecosystem === 'php')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 2,
+      moderateCategoryCount: 1,
+    });
+
+    // Multiple wrapper files -> NOT confirmed
+    const mavenWrappersOnly = fingerprintRepository(
+      makeDiscovery(['mvnw', 'mvnw.cmd', '.mvn/wrapper/maven-wrapper.properties']),
+    );
+    expect(mavenWrappersOnly.detectedEcosystems).toEqual([]);
+    expect(mavenWrappersOnly.ecosystems.find((e) => e.ecosystem === 'java')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 3,
+      moderateCategoryCount: 1,
+    });
+
+    const gradleWrappersOnly = fingerprintRepository(
+      makeDiscovery(['gradlew', 'gradlew.bat', 'gradle/wrapper/gradle-wrapper.properties']),
+    );
+    expect(gradleWrappersOnly.detectedEcosystems).toEqual([]);
+    expect(gradleWrappersOnly.ecosystems.find((e) => e.ecosystem === 'java')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 3,
+      moderateCategoryCount: 1,
+    });
+
+    // Mixed Maven + Gradle wrappers -> still 1 moderate category ('wrapper'), NOT confirmed
+    const mixedWrappers = fingerprintRepository(makeDiscovery(['mvnw', 'gradlew']));
+    expect(mixedWrappers.detectedEcosystems).toEqual([]);
+    expect(mixedWrappers.ecosystems.find((e) => e.ecosystem === 'java')).toMatchObject({
+      detected: false,
+      ambiguous: true,
+      moderateSignalCount: 2,
+      moderateCategoryCount: 1,
+    });
+
+    // Two independent moderate categories -> confirmed at medium confidence
+    const independentNode = fingerprintRepository(makeDiscovery(['.nvmrc', 'vite.config.ts']));
+    expect(independentNode.detectedEcosystems).toEqual(['node']);
+    expect(independentNode.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: true,
+      ambiguous: false,
+      confidence: 'medium',
+      moderateCategoryCount: 2,
+    });
+
+    const independentPhp = fingerprintRepository(makeDiscovery(['.php-version', 'symfony.lock']));
+    expect(independentPhp.detectedEcosystems).toEqual(['php']);
+    expect(independentPhp.ecosystems.find((e) => e.ecosystem === 'php')).toMatchObject({
+      detected: true,
+      confidence: 'medium',
+      moderateCategoryCount: 2,
+    });
+
+    const independentJava = fingerprintRepository(makeDiscovery(['settings.gradle', 'gradlew']));
+    expect(independentJava.detectedEcosystems).toEqual(['java']);
+    expect(independentJava.ecosystems.find((e) => e.ecosystem === 'java')).toMatchObject({
+      detected: true,
+      confidence: 'medium',
+      moderateCategoryCount: 2,
+    });
+
+    // Mixed strong + moderate -> confirmed at high confidence
+    const mixedStrongModerate = fingerprintRepository(
+      makeDiscovery(['package.json', '.nvmrc', 'vite.config.ts']),
+    );
+    expect(mixedStrongModerate.detectedEcosystems).toEqual(['node']);
+    expect(mixedStrongModerate.ecosystems.find((e) => e.ecosystem === 'node')).toMatchObject({
+      detected: true,
+      ambiguous: false,
+      confidence: 'high',
+      strongSignalCount: 1,
+      moderateCategoryCount: 2,
+    });
+  });
+
+  it('classifies library, application, ambiguous, mixed, and unknown project types conservatively', () => {
+    // Reusable library markers + confirmed Node.js (no app/deploy indicators)
+    const library = fingerprintRepository(
+      makeDiscovery(['package.json', 'tsup.config.ts', 'src/index.ts']),
+    );
+    expect(library.projectClassification).toMatchObject({
+      projectType: 'library',
+      confidence: 'medium',
+      ambiguous: false,
+    });
+    expect(library.signals.filter((s) => s.kind === 'source_file')).toHaveLength(1);
+
+    // Library markers alone without confirmed ecosystem -> unknown, does NOT confirm Node
+    const unconfirmedLib = fingerprintRepository(makeDiscovery(['.npmignore', 'README.md']));
+    expect(unconfirmedLib.detectedEcosystems).toEqual([]);
+    expect(unconfirmedLib.projectClassification.projectType).toBe('unknown');
+
+    // Deployable applications
+    for (const appFiles of [
+      ['package.json', 'next.config.mjs'],
+      ['package.json', 'index.html'],
+      ['package.json', 'vercel.json'],
+      ['composer.json', 'public/index.php'],
+      ['composer.json', 'artisan'],
+      ['pom.xml', 'Dockerfile'],
+    ]) {
+      const app = fingerprintRepository(makeDiscovery(appFiles));
+      expect(app.projectClassification).toMatchObject({
+        projectType: 'application',
+        confidence: 'medium',
+        ambiguous: false,
+      });
+    }
+
+    // Source/manifest only -> insufficient inventory evidence (unknown, not ambiguous)
+    for (const minimalFiles of [
+      ['package.json', 'src/index.ts'],
+      ['composer.json', 'src/Helper.php'],
+      ['pom.xml', 'src/Main.java'],
+    ]) {
+      const minimal = fingerprintRepository(makeDiscovery(minimalFiles));
+      expect(minimal.projectClassification).toMatchObject({
+        projectType: 'unknown',
+        confidence: 'low',
+        ambiguous: false,
+      });
+      expect(
+        minimal.projectClassification.reasons.some((r) => r.toLowerCase().includes('phase 5')),
+      ).toBe(true);
+    }
+
+    // Conflicting library + application markers -> unknown & ambiguous
+    const conflict = fingerprintRepository(
+      makeDiscovery(['package.json', '.npmignore', 'Dockerfile']),
+    );
+    expect(conflict.projectClassification).toMatchObject({
+      projectType: 'unknown',
+      confidence: 'low',
+      ambiguous: true,
+    });
+    expect(conflict.ambiguities.some((a) => a.toLowerCase().includes('library'))).toBe(true);
+
+    // Unconfirmed PHP framework marker does not conflict with a Node.js library
+    const nodeLibWithStrayWp = fingerprintRepository(
+      makeDiscovery(['package.json', '.npmignore', 'wp-config-sample.php']),
+    );
+    expect(nodeLibWithStrayWp.detectedEcosystems).toEqual(['node']);
+    expect(nodeLibWithStrayWp.projectClassification).toMatchObject({
+      projectType: 'library',
+      confidence: 'medium',
+      ambiguous: false,
+    });
+
+    // Docker + deployment config without any confirmed ecosystem -> unknown, generic
+    const dockerDeployOnly = fingerprintRepository(makeDiscovery(['Dockerfile', 'vercel.json']));
+    expect(dockerDeployOnly.detectedEcosystems).toEqual([]);
+    expect(dockerDeployOnly.projectClassification.projectType).toBe('unknown');
+
+    // Mixed ecosystems -> full-stack even when .npmignore is present
+    const mixed = fingerprintRepository(
+      makeDiscovery(['package.json', '.npmignore', 'composer.json']),
+    );
+    expect(mixed.projectClassification.projectType).toBe('full-stack');
+  });
+
+  it('emits bounded weak generic signals without confirming primary ecosystems', () => {
+    // Documentation-only
+    const docsOnly = fingerprintRepository(
+      makeDiscovery(['README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE']),
+    );
+    expect(docsOnly.detectedEcosystems).toEqual([]);
+    expect(docsOnly.signals.every((s) => s.ecosystem === 'generic' && s.strength === 'weak')).toBe(
+      true,
+    );
+    expect(docsOnly.signals.map((s) => s.value)).toEqual([
+      'changelog',
+      'contributing',
+      'license',
+      'readme',
+    ]);
+
+    // Source-directory-only
+    const dirsOnly = fingerprintRepository(
+      makeDiscovery([
+        'src/main.txt',
+        'src/other.txt',
+        'app/notes.txt',
+        'lib/util.txt',
+        'tests/a.txt',
+      ]),
+    );
+    expect(dirsOnly.detectedEcosystems).toEqual([]);
+    expect(dirsOnly.ambiguities).toEqual([]);
+    expect(dirsOnly.signals.map((s) => ({ kind: s.kind, value: s.value }))).toEqual([
+      { kind: 'directory_structure', value: 'directory:app' },
+      { kind: 'directory_structure', value: 'directory:lib' },
+      { kind: 'directory_structure', value: 'directory:src' },
+      { kind: 'directory_structure', value: 'directory:tests' },
+    ]);
+
+    // Configuration-only (including eslint.config.js not double-counted as Node source)
+    const configOnly = fingerprintRepository(
+      makeDiscovery([
+        '.gitignore',
+        '.editorconfig',
+        '.env.example',
+        '.prettierrc.json',
+        'eslint.config.js',
+        '.github/workflows/ci.yml',
+        'Makefile',
+      ]),
+    );
+    expect(configOnly.detectedEcosystems).toEqual([]);
+    expect(configOnly.ambiguities).toEqual([]);
+    expect(
+      configOnly.signals.every((s) => s.ecosystem === 'generic' && s.strength === 'weak'),
+    ).toBe(true);
+    expect(configOnly.signals.some((s) => s.ecosystem === 'node')).toBe(false);
+    expect(configOnly.signals.some((s) => s.value === 'github-workflows')).toBe(true);
+
+    // Non-initial-ecosystem manifests
+    const otherEcosystems = fingerprintRepository(
+      makeDiscovery(['pyproject.toml', 'Cargo.toml', 'go.mod', 'Makefile']),
+    );
+    expect(otherEcosystems.detectedEcosystems).toEqual([]);
+    expect(
+      otherEcosystems.signals.every((s) => s.ecosystem === 'generic' && s.kind === 'manifest'),
+    ).toBe(true);
+
+    // Unrelated files only -> zero signals
+    const unrelated = fingerprintRepository(makeDiscovery(['notes.txt', 'data/sample.csv']));
+    expect(unrelated.signals).toEqual([]);
+    expect(unrelated.detectedEcosystems).toEqual([]);
   });
 
   it('ignores symlink entries and malformed inventory paths and deduplicates exact duplicates', () => {
@@ -350,5 +637,20 @@ describe('fingerprintRepository', () => {
     const r1 = fingerprintRepository(makeDiscovery(forward));
     const r2 = fingerprintRepository(makeDiscovery(reversed));
     expect(r2).toEqual(r1);
+
+    const t1 = fingerprintRepository(
+      makeDiscovery(['package.json'], {
+        complete: false,
+        truncatedReasons: ['max_files', 'max_depth'],
+      }),
+    );
+    const t2 = fingerprintRepository(
+      makeDiscovery(['package.json'], {
+        complete: false,
+        truncatedReasons: ['max_depth', 'max_files'],
+      }),
+    );
+    expect(t2.limitations).toEqual(t1.limitations);
+    expect(t2.truncatedReasons).toEqual(t1.truncatedReasons);
   });
 });

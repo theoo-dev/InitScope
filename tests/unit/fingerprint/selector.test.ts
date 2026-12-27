@@ -39,7 +39,7 @@ function fp(paths: readonly string[], overrides: Partial<DiscoveryResult> = {}) 
 }
 
 describe('selectProfiles', () => {
-  it('automatically selects single ecosystems and never guesses library profile', () => {
+  it('automatically selects single ecosystems when library markers are absent', () => {
     const node = selectProfiles(fp(['package.json', 'src/index.ts']));
     expect(node.mode).toBe('automatic');
     expect(node.requestedProfile).toBe('auto');
@@ -95,6 +95,11 @@ describe('selectProfiles', () => {
       ['Dockerfile', 'docker-compose.yml'],
       ['index.php'],
       ['.nvmrc'],
+      ['.nvmrc', '.node-version'],
+      ['mvnw', 'mvnw.cmd'],
+      ['src/main.txt', 'lib/util.txt'],
+      ['.gitignore', '.editorconfig', 'eslint.config.js'],
+      ['pyproject.toml', 'Cargo.toml', 'go.mod'],
     ]) {
       const result = selectProfiles(fp(files));
       expect(result.mode).toBe('automatic');
@@ -102,6 +107,36 @@ describe('selectProfiles', () => {
       expect(result.selectedProfiles).toEqual(['generic']);
       expect(result.confidence).toBe('low');
     }
+  });
+
+  it('selects library automatically only for unambiguous library evidence and lowers confidence on lockfile conflicts', () => {
+    const libSelection = selectProfiles(fp(['package.json', 'tsup.config.ts', 'src/index.ts']));
+    expect(libSelection.mode).toBe('automatic');
+    expect(libSelection.primaryProfile).toBe('library');
+    expect(libSelection.selectedProfiles).toEqual(['node', 'library']);
+    expect(libSelection.confidence).toBe('medium');
+
+    const conflictLibApp = selectProfiles(fp(['package.json', '.npmignore', 'Dockerfile']));
+    expect(conflictLibApp.primaryProfile).toBe('node');
+    expect(conflictLibApp.selectedProfiles).toEqual(['node']);
+
+    const appSelection = selectProfiles(fp(['package.json', 'next.config.mjs']));
+    expect(appSelection.primaryProfile).toBe('node');
+    expect(appSelection.selectedProfiles).toEqual(['node']);
+
+    const lockConflict = selectProfiles(
+      fp(['package.json', 'package-lock.json', 'pnpm-lock.yaml']),
+    );
+    expect(lockConflict.primaryProfile).toBe('node');
+    expect(lockConflict.selectedProfiles).toEqual(['node']);
+    expect(lockConflict.confidence).toBe('medium');
+    expect(lockConflict.ambiguities.some((a) => a.toLowerCase().includes('lockfile'))).toBe(true);
+    expect(lockConflict.reasons.some((r) => r.toLowerCase().includes('conflict'))).toBe(true);
+
+    const independentNode = selectProfiles(fp(['.nvmrc', 'vite.config.ts']));
+    expect(independentNode.primaryProfile).toBe('node');
+    expect(independentNode.selectedProfiles).toEqual(['node']);
+    expect(independentNode.confidence).toBe('medium');
   });
 
   it('caps automatic selection confidence at medium when discovery is incomplete', () => {
