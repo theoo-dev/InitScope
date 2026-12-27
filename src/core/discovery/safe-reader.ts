@@ -1,11 +1,14 @@
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 
 import { isSensitiveFilePath } from './exclusions.js';
-import { isPathWithinRoot } from './root.js';
+import { getNodeErrorCode, isPathWithinRoot } from './root.js';
 import {
   defaultDiscoveryFs,
+  type DiscoveryFileSnapshot,
   type DiscoveryFsAdapter,
   type DiscoveryResult,
+  type DiscoveryStatLike,
   type SafeReadFailureReason,
   type SafeReadOptions,
   type SafeReadResult,
@@ -16,6 +19,39 @@ const MAX_CONTROL_BYTE_RATIO = 0.1;
 
 const REPOSITORY_RELATIVE_POSIX_PATTERN =
   /^(?!\/)(?![A-Za-z]:)(?!.*\\)(?!\.\/)(?!.*(?:\/\.(?:\/|$)|\/\/|\/$))(?!.*(?:^|\/)\.\.(?:\/|$))(?!\.$)(?!\s*$).+$/;
+
+function getSafeOpenFlags(): string | number {
+  const noFollow = (fsConstants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW;
+  if (typeof noFollow === 'number' && noFollow !== 0) {
+    return fsConstants.O_RDONLY | noFollow;
+  }
+  return 'r';
+}
+
+function toFileSnapshot(stats: DiscoveryStatLike): DiscoveryFileSnapshot {
+  return {
+    sizeBytes: stats.size,
+    ...(stats.dev !== undefined ? { dev: stats.dev } : {}),
+    ...(stats.ino !== undefined ? { ino: stats.ino } : {}),
+    ...(stats.mtimeMs !== undefined ? { mtimeMs: stats.mtimeMs } : {}),
+  };
+}
+
+function matchesIdentity(a: DiscoveryFileSnapshot, b: DiscoveryFileSnapshot): boolean {
+  if (a.sizeBytes !== b.sizeBytes) {
+    return false;
+  }
+  if (a.dev !== undefined && b.dev !== undefined && a.dev !== b.dev) {
+    return false;
+  }
+  if (a.ino !== undefined && b.ino !== undefined && a.ino !== b.ino) {
+    return false;
+  }
+  if (a.mtimeMs !== undefined && b.mtimeMs !== undefined && a.mtimeMs !== b.mtimeMs) {
+    return false;
+  }
+  return true;
+}
 
 function fail(posixPath: string, reason: SafeReadFailureReason, message: string): SafeReadResult {
   return {
@@ -56,16 +92,44 @@ export type BoundedUtf8ReadResult =
   | { readonly ok: true; readonly content: string; readonly sizeBytes: number }
   | {
       readonly ok: false;
-      readonly reason: 'SYMLINK_SKIPPED' | 'FILE_TOO_LARGE' | 'BINARY_FILE' | 'UNREADABLE_FILE';
+      readonly reason:
+        | 'SYMLINK_SKIPPED'
+        | 'FILE_TOO_LARGE'
+        | 'BINARY_FILE'
+        | 'UNREADABLE_FILE'
+        | 'FILE_CHANGED'
+        | 'DURATION_EXCEEDED';
       readonly message: string;
     };
 
+/**
+ * Opens and reads a regular UTF-8 file with bounded memory and TOCTOU mitigation.
+ *
+ * Platform limitation: On POSIX, `open()` uses `O_RDONLY | O_NOFOLLOW` to reject
+ * symlinks atomically at open time (`ELOOP` -> `SYMLINK_SKIPPED`). Node.js on Windows
+ * does not expose `O_NOFOLLOW`, so Windows relies on pre-open `lstat`/`realpath`,
+ * opened-handle `fstat()` identity verification against inventory/pre-open metadata,
+ * and post-open `lstat`/`realpath` revalidation. This significantly mitigates, but
+ * cannot mathematically eliminate, an arbitrary concurrent kernel-level race on Windows.
+ */
 export async function readBoundedUtf8File(
   fs: DiscoveryFsAdapter,
   absolutePath: string,
   maxBytes: number,
-  options?: { readonly verifyWithinRoot?: string },
+  options?: {
+    readonly verifyWithinRoot?: string;
+    readonly expectedSnapshot?: DiscoveryFileSnapshot;
+    readonly isExpired?: () => boolean;
+  },
 ): Promise<BoundedUtf8ReadResult> {
+  if (options?.isExpired?.()) {
+    return {
+      ok: false,
+      reason: 'DURATION_EXCEEDED',
+      message: 'Scan duration budget expired before reading file.',
+    };
+  }
+
   let lstats;
   try {
     lstats = await fs.lstat(absolutePath);
@@ -93,6 +157,16 @@ export async function readBoundedUtf8File(
     };
   }
 
+  const lstatSnapshot = toFileSnapshot(lstats);
+  const expectedSnapshot = options?.expectedSnapshot;
+  if (expectedSnapshot !== undefined && !matchesIdentity(lstatSnapshot, expectedSnapshot)) {
+    return {
+      ok: false,
+      reason: 'FILE_CHANGED',
+      message: 'File changed since repository inventory was captured.',
+    };
+  }
+
   if (options?.verifyWithinRoot !== undefined) {
     let realTarget: string;
     try {
@@ -114,10 +188,25 @@ export async function readBoundedUtf8File(
     }
   }
 
+  if (options?.isExpired?.()) {
+    return {
+      ok: false,
+      reason: 'DURATION_EXCEEDED',
+      message: 'Scan duration budget expired before opening file.',
+    };
+  }
+
   let handle;
   try {
-    handle = await fs.open(absolutePath, 'r');
-  } catch {
+    handle = await fs.open(absolutePath, getSafeOpenFlags());
+  } catch (error) {
+    if (getNodeErrorCode(error) === 'ELOOP') {
+      return {
+        ok: false,
+        reason: 'SYMLINK_SKIPPED',
+        message: 'Symbolic link content reads are prohibited.',
+      };
+    }
     return {
       ok: false,
       reason: 'UNREADABLE_FILE',
@@ -126,11 +215,108 @@ export async function readBoundedUtf8File(
   }
 
   try {
+    const fstats = typeof handle.stat === 'function' ? await handle.stat() : undefined;
+    if (fstats !== undefined) {
+      if (!fstats.isFile()) {
+        return {
+          ok: false,
+          reason: 'UNREADABLE_FILE',
+          message: 'Opened target is not a regular file.',
+        };
+      }
+
+      if (fstats.size > maxBytes) {
+        return {
+          ok: false,
+          reason: 'FILE_TOO_LARGE',
+          message: `File exceeds maximum readable size (${maxBytes} bytes).`,
+        };
+      }
+    }
+
+    let postLstat;
+    try {
+      postLstat = await fs.lstat(absolutePath);
+    } catch {
+      return {
+        ok: false,
+        reason: 'FILE_CHANGED',
+        message: 'File disappeared or changed while opening.',
+      };
+    }
+
+    if (postLstat.isSymbolicLink()) {
+      return {
+        ok: false,
+        reason: 'SYMLINK_SKIPPED',
+        message: 'Symbolic link content reads are prohibited.',
+      };
+    }
+
+    if (!postLstat.isFile()) {
+      return {
+        ok: false,
+        reason: 'FILE_CHANGED',
+        message: 'Target path was replaced with a non-regular entry during open.',
+      };
+    }
+
+    const postLstatSnapshot = toFileSnapshot(postLstat);
+    if (fstats !== undefined) {
+      const fstatSnapshot = toFileSnapshot(fstats);
+      if (
+        !matchesIdentity(fstatSnapshot, lstatSnapshot) ||
+        !matchesIdentity(fstatSnapshot, postLstatSnapshot) ||
+        (expectedSnapshot !== undefined && !matchesIdentity(fstatSnapshot, expectedSnapshot))
+      ) {
+        return {
+          ok: false,
+          reason: 'FILE_CHANGED',
+          message: 'Opened file metadata does not match pre-open or inventory metadata.',
+        };
+      }
+    } else if (!matchesIdentity(postLstatSnapshot, lstatSnapshot)) {
+      return {
+        ok: false,
+        reason: 'FILE_CHANGED',
+        message: 'File changed between validation and opening.',
+      };
+    }
+
+    if (options?.verifyWithinRoot !== undefined) {
+      let postRealTarget: string;
+      try {
+        postRealTarget = await fs.realpath(absolutePath);
+      } catch {
+        return {
+          ok: false,
+          reason: 'FILE_CHANGED',
+          message: 'Unable to re-verify canonical file path after opening.',
+        };
+      }
+
+      if (!isPathWithinRoot(options.verifyWithinRoot, postRealTarget)) {
+        return {
+          ok: false,
+          reason: 'UNREADABLE_FILE',
+          message: 'Resolved file path escapes the selected repository root.',
+        };
+      }
+    }
+
     const chunks: Uint8Array[] = [];
     let totalRead = 0;
     const chunkSize = Math.min(READ_CHUNK_BYTES, maxBytes + 1);
 
     while (true) {
+      if (options?.isExpired?.()) {
+        return {
+          ok: false,
+          reason: 'DURATION_EXCEEDED',
+          message: 'Scan duration budget expired while reading file.',
+        };
+      }
+
       const remaining = maxBytes + 1 - totalRead;
       if (remaining <= 0) {
         return {
@@ -156,6 +342,17 @@ export async function readBoundedUtf8File(
       }
 
       chunks.push(buf.subarray(0, bytesRead));
+    }
+
+    if (
+      (expectedSnapshot !== undefined && totalRead !== expectedSnapshot.sizeBytes) ||
+      totalRead !== (fstats !== undefined ? fstats.size : lstats.size)
+    ) {
+      return {
+        ok: false,
+        reason: 'FILE_CHANGED',
+        message: 'File size changed while reading contents.',
+      };
     }
 
     const merged = new Uint8Array(totalRead);
@@ -248,11 +445,21 @@ export async function readRepositoryTextFile(
   }
   const fs = options.fs ?? defaultDiscoveryFs;
 
+  const expectedSnapshot: DiscoveryFileSnapshot =
+    discovery.fileSnapshots !== undefined &&
+    Object.hasOwn(discovery.fileSnapshots, relativePosixPath)
+      ? (discovery.fileSnapshots[relativePosixPath] ?? { sizeBytes: inventoryItem.sizeBytes })
+      : { sizeBytes: inventoryItem.sizeBytes };
+
   const readResult = await readBoundedUtf8File(fs, targetAbsPath, maxBytes, {
     verifyWithinRoot: discovery.canonicalRootPath,
+    expectedSnapshot,
   });
 
   if (!readResult.ok) {
+    if (readResult.reason === 'DURATION_EXCEEDED') {
+      return fail(relativePosixPath, 'UNREADABLE_FILE', readResult.message);
+    }
     return fail(relativePosixPath, readResult.reason, readResult.message);
   }
 

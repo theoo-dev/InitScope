@@ -19,7 +19,7 @@ Exported from `src/core/discovery` and re-exported from `src/index.ts` (independ
 
 - **`resolveRepositoryRoot(inputPath, options?)`** — Resolves relative, absolute, Windows drive-letter, and spaced paths to a canonical absolute root via `realpath`, verifies directory existence and readability, and never exposes absolute paths in inventory entries.
 - **`discoverRepository(targetPath, options?)`** — Performs bounded, deterministic, read-only traversal returning `DiscoveryResult` with POSIX repository-relative `FileInventoryItem[]`, statistics, truncation flags, and bounded structured diagnostics (`DiscoveryDiagnostic[]`).
-- **`readRepositoryTextFile(discovery, relativePosixPath, options?)`** — Bounded safe UTF-8 text reader for selected inventoried files; rejects out-of-root paths, non-inventoried files, symlinks, sensitive files (before `lstat`/`open`), oversized/growing files, binary data, and invalid UTF-8 without exposing raw contents.
+- **`readRepositoryTextFile(discovery, relativePosixPath, options?)`** — Bounded safe UTF-8 text reader for selected inventoried files; rejects out-of-root paths, non-inventoried files, symlinks, sensitive files (before `lstat`/`open`), stale/replaced files (`FILE_CHANGED`), oversized/growing/shrinking files, binary data, and invalid UTF-8 without exposing raw contents.
 
 ### Default Exclusions
 
@@ -38,34 +38,36 @@ InitScope history/output paths are not yet defined (Phase 11 stores local histor
 
 `DiscoveryDiagnosticCode` values (bounded by `maxDiagnostics`, with overflow tracked in `stats.diagnosticsSuppressed`):
 
-`SYMLINK_SKIPPED`, `FILE_TOO_LARGE`, `BINARY_FILE`, `UNREADABLE_FILE`, `UNREADABLE_DIRECTORY`, `SENSITIVE_FILE_BLOCKED`, `EXCLUDED_BY_DEFAULT`, `EXCLUDED_BY_GITIGNORE`, `MAX_FILES_REACHED`, `MAX_DEPTH_REACHED`, `MAX_DURATION_REACHED`, `GITIGNORE_LIMITATION`, `PATH_OUTSIDE_ROOT`, `NOT_IN_INVENTORY`.
+`SYMLINK_SKIPPED`, `FILE_TOO_LARGE`, `BINARY_FILE`, `UNREADABLE_FILE`, `UNREADABLE_DIRECTORY`, `SENSITIVE_FILE_BLOCKED`, `EXCLUDED_BY_DEFAULT`, `EXCLUDED_BY_GITIGNORE`, `MAX_FILES_REACHED`, `MAX_DEPTH_REACHED`, `MAX_DURATION_REACHED`, `GITIGNORE_LIMITATION`, `PATH_OUTSIDE_ROOT`, `NOT_IN_INVENTORY`, `FILE_CHANGED`, `UNSUPPORTED_FILE_TYPE`.
 
 ### `.gitignore` Support and Limitations
 
 - `.gitignore` files (root and nested) are read as **bounded UTF-8 data only** (powered by `ignore`); InitScope never invokes Git commands to resolve ignored files.
-- Supports standard patterns, directory rules, wildcards, and negation patterns (nested negations work inside non-pruned directories).
+- Supports standard patterns, directory rules, wildcards, and negation patterns following Git's ancestor-directory exclusion rules: a child file cannot be re-included while its parent directory remains ignored; both parent and child must be re-included, and nested `.gitignore` files cannot bypass an ignored ancestor directory.
 - Unreadable, symlinked, binary, or oversized `.gitignore` files emit a `GITIGNORE_LIMITATION` diagnostic and continue safely with built-in exclusions.
 - Global Git excludes (`~/.config/git/ignore`) and `.git/info/exclude` are not read.
 
-### Symlink and Windows Junction Policy
+### Symlink, Special-Entry, and Safe-Open Policy
 
 - Directory symlinks and Windows directory junctions/reparse points are **never traversed**.
-- File symlinks are **never read** through `readRepositoryTextFile` (checked both via inventory metadata and TOCTOU `lstat`/`realpath` re-verification).
+- File symlinks are **never read** through `readRepositoryTextFile` (checked via inventory metadata, `O_RDONLY | O_NOFOLLOW` where exposed by the OS, opened-handle `fstat()` identity verification against inventory/pre-open snapshots, and post-open `lstat`/`realpath` revalidation).
+- **Windows safe-open limitation:** Node.js on Windows does not expose `O_NOFOLLOW`, so kernel-atomic symlink rejection at `open()` is enforced on POSIX (`ELOOP` → `SYMLINK_SKIPPED`) while Windows relies on pre-open `lstat`/`realpath`, opened-handle `fstat()` metadata checks, and post-open `lstat`/`realpath` revalidation. This strongly mitigates, but cannot mathematically eliminate, an arbitrary concurrent kernel-level race on Windows.
 - Symlink entries are recorded with `isSymlink: true`, `sizeBytes: 0`, and a `SYMLINK_SKIPPED` diagnostic.
+- Unsupported special filesystem entries (FIFOs, sockets, character/block devices, or other non-regular/non-directory entries) are **never opened or traversed**; they are skipped with a bounded `UNSUPPORTED_FILE_TYPE` diagnostic, counted in `stats.unsupportedEntriesSkipped`, and do **not** mark discovery truncated (`complete` tracks truncation limits only).
 - Containment checks use `path.relative` against the canonical root (handling Windows drive-letter boundaries, case-insensitivity, and sibling prefix collisions).
 
 ### Resource-Limit Defaults (`DEFAULT_DISCOVERY_LIMITS`)
 
-| Limit                   | Default             | Rationale                                                         |
-| ----------------------- | ------------------- | ----------------------------------------------------------------- |
-| `maxFiles`              | `10,000`            | Bounds memory and runtime on very large repositories              |
-| `maxFileSizeBytes`      | `1,048,576` (1 MiB) | Caps safe UTF-8 content reads and prevents unbounded allocation   |
-| `maxDepth`              | `25`                | Prevents runaway nesting and deep traversal stalls                |
-| `maxDurationMs`         | `30,000` (30 s)     | Bounds scan wall-clock time on slow or network filesystems        |
-| `maxDiagnostics`        | `500`               | Caps diagnostic records (`diagnosticsSuppressed` counts overflow) |
-| `maxGitignoreSizeBytes` | `262,144` (256 KiB) | Bounds data reads for individual `.gitignore` files               |
+| Limit                   | Default             | Rationale                                                                |
+| ----------------------- | ------------------- | ------------------------------------------------------------------------ |
+| `maxFiles`              | `10,000`            | Bounds memory and runtime on very large repositories                     |
+| `maxFileSizeBytes`      | `1,048,576` (1 MiB) | Caps safe UTF-8 content reads and prevents unbounded allocation          |
+| `maxDepth`              | `25`                | Prevents runaway nesting and deep traversal stalls                       |
+| `maxDurationMs`         | `30,000` (30 s)     | **Cooperative traversal budget** (not a preemptive OS syscall interrupt) |
+| `maxDiagnostics`        | `500`               | Caps diagnostic records (`diagnosticsSuppressed` counts overflow)        |
+| `maxGitignoreSizeBytes` | `262,144` (256 KiB) | Bounds data reads for individual `.gitignore` files                      |
 
-When a limit is reached, discovery stops deterministically, sets `complete: false`, and records the reason in `truncatedReasons` (`max_files`, `max_depth`, `max_duration`). Limits are internal API options only (no CLI flags or `initscope.config.json` yet).
+When a limit is reached, discovery stops deterministically, sets `complete: false`, and records the reason in `truncatedReasons` (`max_files`, `max_depth`, `max_duration`). Because `maxDurationMs` is a **cooperative traversal budget**, checks execute before and after each filesystem operation and `.gitignore` read chunk without abandoning in-flight calls or leaking handles; an individual slow OS syscall may exceed the budget by its own duration. Limits are internal API options only (no CLI flags or `initscope.config.json` yet).
 
 ### Sensitive-File Restrictions
 

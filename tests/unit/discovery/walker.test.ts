@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_DISCOVERY_LIMITS,
@@ -303,6 +303,308 @@ describe('discoverRepository', () => {
 
     const result = await discoverRepository(tempRoot, { caseInsensitive: true });
     expect(result.files.map((f) => f.path)).toEqual(['.GITIGNORE', 'kept.txt']);
+  });
+
+  it('enforces .gitignore ancestor exclusion, parent+child re-inclusion, nested ancestor rules, and non-negatable built-ins (real FS)', async () => {
+    // Case A: parent ignored, child negated -> stays excluded (tested with non-built-in output/;
+    // built-in build/ is verified in exclusions.test.ts Case A/B and walker Case D below)
+    await mkdir(path.join(tempRoot, 'output'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'output', 'important.txt'), 'keep?', 'utf8');
+    await writeFile(path.join(tempRoot, 'output', 'other.txt'), 'skip', 'utf8');
+    await writeFile(path.join(tempRoot, '.gitignore'), 'output/\n!output/important.txt\n', 'utf8');
+
+    const caseA = await discoverRepository(tempRoot);
+    expect(caseA.files.map((f) => f.path)).toEqual(['.gitignore']);
+
+    // Case B: parent and child re-included -> only important.txt is discoverable.
+    // Note: uses non-built-in output/ because build/ is non-negatable (verified in Case D below);
+    // exclusions.test.ts covers literal build/ patterns on the .gitignore layer directly.
+    await writeFile(
+      path.join(tempRoot, '.gitignore'),
+      'output/\n!output/\noutput/*\n!output/important.txt\n',
+      'utf8',
+    );
+    const caseB = await discoverRepository(tempRoot);
+    expect(caseB.files.map((f) => f.path)).toEqual(['.gitignore', 'output/important.txt']);
+
+    // Case C: nested .gitignore cannot bypass ignored ancestor directory
+    await mkdir(path.join(tempRoot, 'logs'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'logs', '.gitignore'), '!important.txt\n', 'utf8');
+    await writeFile(path.join(tempRoot, 'logs', 'important.txt'), 'nope', 'utf8');
+    await mkdir(path.join(tempRoot, 'packages', 'sub'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'packages', '.gitignore'), 'sub/\n', 'utf8');
+    await writeFile(path.join(tempRoot, 'packages', 'sub', '.gitignore'), '!keep.txt\n', 'utf8');
+    await writeFile(path.join(tempRoot, 'packages', 'sub', 'keep.txt'), 'nope', 'utf8');
+    await writeFile(path.join(tempRoot, '.gitignore'), 'logs/\noutput/\n', 'utf8');
+
+    const caseC = await discoverRepository(tempRoot);
+    expect(caseC.files.map((f) => f.path)).toEqual(['.gitignore', 'packages/.gitignore']);
+
+    // Case C (re-included parent): nested .gitignore works once parent is re-included
+    await writeFile(
+      path.join(tempRoot, 'packages', '.gitignore'),
+      'sub/\n!sub/\nsub/*\n!sub/keep.txt\n',
+      'utf8',
+    );
+    const caseCAllowed = await discoverRepository(tempRoot);
+    expect(caseCAllowed.files.map((f) => f.path)).toEqual([
+      '.gitignore',
+      'packages/.gitignore',
+      'packages/sub/keep.txt',
+    ]);
+
+    // Case D: all six built-in exclusions remain immune even with parent+child negations
+    const builtins = ['.git', 'node_modules', 'vendor', 'dist', 'build', 'coverage'];
+    const negateLines: string[] = [];
+    for (const dir of builtins) {
+      await mkdir(path.join(tempRoot, dir), { recursive: true });
+      await writeFile(path.join(tempRoot, dir, 'important.txt'), 'never', 'utf8');
+      negateLines.push(`!${dir}/`, `!${dir}/*`, `!${dir}/important.txt`);
+    }
+    await writeFile(path.join(tempRoot, '.gitignore'), negateLines.join('\n') + '\n', 'utf8');
+
+    const caseD = await discoverRepository(tempRoot);
+    for (const dir of builtins) {
+      expect(caseD.files.some((f) => f.path.startsWith(`${dir}/`))).toBe(false);
+    }
+  });
+
+  it('skips special filesystem entry types safely with bounded UNSUPPORTED_FILE_TYPE diagnostics', async () => {
+    const root = path.resolve(tmpdir(), 'virtual-special-repo');
+    const touched: string[] = [];
+
+    const specialEntries: readonly DiscoveryDirentLike[] = [
+      {
+        name: 'pipe.fifo',
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+        isFIFO: () => true,
+      },
+      {
+        name: 'app.sock',
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+        isSocket: () => true,
+      },
+      {
+        name: 'tty0',
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+        isCharacterDevice: () => true,
+      },
+      {
+        name: 'sda',
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+        isBlockDevice: () => true,
+      },
+      {
+        name: 'mystery',
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+      },
+      {
+        name: 'changed-to-special',
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      },
+      {
+        name: 'normal.txt',
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      },
+    ];
+
+    const adapter: DiscoveryFsAdapter = {
+      stat: async (p) => ({
+        isDirectory: () => p === root,
+        isFile: () => p !== root,
+        size: 5,
+      }),
+      lstat: async (p) => {
+        touched.push(`lstat:${path.basename(p)}`);
+        if (p === path.join(root, 'changed-to-special')) {
+          return {
+            isDirectory: () => false,
+            isFile: () => false,
+            isSymbolicLink: () => false,
+            size: 0,
+          };
+        }
+        return {
+          isDirectory: () => p === root,
+          isFile: () => p === path.join(root, 'normal.txt'),
+          isSymbolicLink: () => false,
+          size: 5,
+        };
+      },
+      realpath: async (p) => {
+        if (p !== root) {
+          touched.push(`realpath:${path.basename(p)}`);
+        }
+        return p;
+      },
+      access: async () => undefined,
+      readdir: async () => specialEntries,
+      open: async (p) => {
+        touched.push(`open:${path.basename(p)}`);
+        throw new Error(`Must not open ${p}`);
+      },
+    };
+
+    const result = await discoverRepository(root, { fs: adapter });
+    expect(result.complete).toBe(true);
+    expect(result.files.map((f) => f.path)).toEqual(['normal.txt']);
+    expect(result.stats.unsupportedEntriesSkipped).toBe(6);
+    expect(result.diagnostics.filter((d) => d.code === 'UNSUPPORTED_FILE_TYPE')).toHaveLength(6);
+    for (const name of ['pipe.fifo', 'app.sock', 'tty0', 'sda', 'mystery']) {
+      expect(touched).not.toContain(`lstat:${name}`);
+      expect(touched).not.toContain(`realpath:${name}`);
+      expect(touched).not.toContain(`open:${name}`);
+    }
+    expect(touched).not.toContain('open:changed-to-special');
+
+    const capped = await discoverRepository(root, {
+      fs: adapter,
+      limits: { maxDiagnostics: 2 },
+    });
+    expect(capped.diagnostics).toHaveLength(2);
+    expect(capped.stats.diagnosticsSuppressed).toBe(4);
+    expect(capped.stats.unsupportedEntriesSkipped).toBe(6);
+  });
+
+  it('enforces maxDurationMs cooperatively after slow readdir, realpath, and chunked .gitignore reads without leaking handles', async () => {
+    const root = path.resolve(tmpdir(), 'virtual-slow-repo');
+    const makeDirent = (name: string, kind: 'file' | 'dir'): DiscoveryDirentLike => ({
+      name,
+      isDirectory: () => kind === 'dir',
+      isFile: () => kind === 'file',
+      isSymbolicLink: () => false,
+    });
+
+    // 1. Slow readdir: stops immediately without reading .gitignore or calling lstat
+    let now = 0;
+    const slowReaddirLstat = vi.fn(async () => ({
+      isDirectory: () => false,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+      size: 1,
+    }));
+    const slowReaddirOpen = vi.fn(async () => {
+      throw new Error('Should not open .gitignore after readdir exceeded duration budget');
+    });
+    const slowReaddirFs: DiscoveryFsAdapter = {
+      stat: async () => ({ isDirectory: () => true, isFile: () => false, size: 0 }),
+      lstat: slowReaddirLstat,
+      realpath: async (p) => p,
+      access: async () => undefined,
+      readdir: async () => {
+        now += 50;
+        return [makeDirent('.gitignore', 'file'), makeDirent('a.txt', 'file')];
+      },
+      open: slowReaddirOpen,
+    };
+
+    const readdirRes = await discoverRepository(root, {
+      fs: slowReaddirFs,
+      clock: () => now,
+      limits: { maxDurationMs: 10 },
+    });
+    expect(readdirRes.complete).toBe(false);
+    expect(readdirRes.truncatedReasons).toEqual(['max_duration']);
+    expect(readdirRes.diagnostics.some((d) => d.code === 'MAX_DURATION_REACHED')).toBe(true);
+    expect(readdirRes.stats.durationMs).toBeGreaterThanOrEqual(10);
+    expect(slowReaddirOpen).not.toHaveBeenCalled();
+    expect(slowReaddirLstat).not.toHaveBeenCalled();
+
+    // 2. Slow realpath on subdirectory: does not descend into sub or inspect sibling
+    now = 0;
+    const subReaddir = vi.fn(async (p: string) => {
+      if (p === root) {
+        return [makeDirent('sub', 'dir'), makeDirent('z.txt', 'file')];
+      }
+      throw new Error(`Must not descend into ${p} after realpath exceeded budget`);
+    });
+    const slowRealpathFs: DiscoveryFsAdapter = {
+      stat: async () => ({ isDirectory: () => true, isFile: () => false, size: 0 }),
+      lstat: async (p) => ({
+        isDirectory: () => p === path.join(root, 'sub'),
+        isFile: () => p === path.join(root, 'z.txt'),
+        isSymbolicLink: () => false,
+        size: 1,
+      }),
+      realpath: async (p) => {
+        if (p === path.join(root, 'sub')) {
+          now += 50;
+        }
+        return p;
+      },
+      access: async () => undefined,
+      readdir: subReaddir,
+      open: async () => {
+        throw new Error('Must not open files');
+      },
+    };
+
+    const realpathRes = await discoverRepository(root, {
+      fs: slowRealpathFs,
+      clock: () => now,
+      limits: { maxDurationMs: 10 },
+    });
+    expect(realpathRes.complete).toBe(false);
+    expect(realpathRes.truncatedReasons).toEqual(['max_duration']);
+    expect(realpathRes.files).toEqual([]);
+    expect(subReaddir).toHaveBeenCalledTimes(1);
+
+    // 3. Slow chunked .gitignore read: stops before chunk 2, closes handle, no GITIGNORE_LIMITATION
+    now = 0;
+    let readCalls = 0;
+    const closeSpy = vi.fn(async () => undefined);
+    const slowGitignoreFs: DiscoveryFsAdapter = {
+      stat: async () => ({ isDirectory: () => true, isFile: () => false, size: 0 }),
+      lstat: async (p) => ({
+        isDirectory: () => p === root,
+        isFile: () => p !== root,
+        isSymbolicLink: () => false,
+        size: 20_000,
+      }),
+      realpath: async (p) => p,
+      access: async () => undefined,
+      readdir: async () => [makeDirent('.gitignore', 'file'), makeDirent('a.txt', 'file')],
+      open: async () => ({
+        stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 20_000 }),
+        read: async (buf) => {
+          readCalls += 1;
+          if (readCalls === 1) {
+            now += 50;
+            buf.fill(0x61, 0, buf.length);
+            return { bytesRead: buf.length };
+          }
+          return { bytesRead: 0 };
+        },
+        close: closeSpy,
+      }),
+    };
+
+    const gitignoreRes = await discoverRepository(root, {
+      fs: slowGitignoreFs,
+      clock: () => now,
+      limits: { maxDurationMs: 10 },
+    });
+    expect(gitignoreRes.complete).toBe(false);
+    expect(gitignoreRes.truncatedReasons).toEqual(['max_duration']);
+    expect(gitignoreRes.diagnostics.some((d) => d.code === 'MAX_DURATION_REACHED')).toBe(true);
+    expect(gitignoreRes.diagnostics.some((d) => d.code === 'GITIGNORE_LIMITATION')).toBe(false);
+    expect(readCalls).toBe(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(gitignoreRes.files).toEqual([]);
   });
 
   it('produces identical deterministic results even when readdir returns shuffled entries', async () => {

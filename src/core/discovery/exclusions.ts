@@ -110,6 +110,62 @@ export interface GitignoreLayer {
   /** Repository-relative POSIX directory prefix ('' for root). */
   readonly baseDir: string;
   readonly matcher: Ignore;
+  readonly scopedPatterns: readonly string[];
+  readonly caseInsensitive: boolean;
+}
+
+const combinedMatcherCache = new WeakMap<readonly GitignoreLayer[], Ignore>();
+
+function escapeGlobSegmentPath(posixDir: string): string {
+  return posixDir.replace(/[\\*?[\]]/g, '\\$&');
+}
+
+function getBaseDirDepth(baseDir: string): number {
+  if (baseDir === '') {
+    return 0;
+  }
+  return baseDir.split('/').length;
+}
+
+function scopeGitignoreContent(baseDir: string, normalizedContent: string): readonly string[] {
+  const rawLines = normalizedContent.split('\n').map((line) => line.replace(/\r$/, ''));
+
+  if (baseDir === '') {
+    return rawLines;
+  }
+
+  const escapedBase = escapeGlobSegmentPath(baseDir);
+  const scoped: string[] = [];
+
+  for (const line of rawLines) {
+    if (line.length === 0 || (line.trim().length === 0 && !line.includes('\\ '))) {
+      continue;
+    }
+    if (line.startsWith('#')) {
+      continue;
+    }
+
+    const negative = line.startsWith('!');
+    const body = negative ? line.slice(1) : line;
+    if (body.length === 0) {
+      continue;
+    }
+
+    const withoutTrailing = body.endsWith('/') ? body.slice(0, -1) : body;
+    if (withoutTrailing.length === 0) {
+      continue;
+    }
+    const prefix = negative ? '!' : '';
+
+    if (withoutTrailing.includes('/')) {
+      const anchoredBody = body.startsWith('/') ? body.slice(1) : body;
+      scoped.push(`${prefix}/${escapedBase}/${anchoredBody}`);
+    } else {
+      scoped.push(`${prefix}/${escapedBase}/**/${body}`);
+    }
+  }
+
+  return scoped;
 }
 
 export function createGitignoreLayer(
@@ -118,15 +174,41 @@ export function createGitignoreLayer(
   options: { readonly caseInsensitive?: boolean } = {},
 ): GitignoreLayer {
   const normalizedContent = content.startsWith('\uFEFF') ? content.slice(1) : content;
+  const caseInsensitive = options.caseInsensitive ?? process.platform === 'win32';
   const matcher = createIgnore({
-    ignorecase: options.caseInsensitive ?? process.platform === 'win32',
+    ignorecase: caseInsensitive,
   });
   matcher.add(normalizedContent);
 
   return {
     baseDir,
     matcher,
+    scopedPatterns: scopeGitignoreContent(baseDir, normalizedContent),
+    caseInsensitive,
   };
+}
+
+function getCombinedMatcher(layers: readonly GitignoreLayer[]): Ignore {
+  const cached = combinedMatcherCache.get(layers);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const sorted = [...layers].sort(
+    (a, b) => getBaseDirDepth(a.baseDir) - getBaseDirDepth(b.baseDir),
+  );
+  const combined = createIgnore({
+    ignorecase: sorted[0]?.caseInsensitive ?? process.platform === 'win32',
+  });
+
+  for (const layer of sorted) {
+    if (layer.scopedPatterns.length > 0) {
+      combined.add(layer.scopedPatterns);
+    }
+  }
+
+  combinedMatcherCache.set(layers, combined);
+  return combined;
 }
 
 export function isIgnoredByGitignoreLayers(
@@ -134,32 +216,17 @@ export function isIgnoredByGitignoreLayers(
   posixRelativePath: string,
   isDirectory: boolean,
 ): boolean {
-  let ignored = false;
-
-  for (const layer of layers) {
-    let localPath: string;
-    if (layer.baseDir === '') {
-      localPath = posixRelativePath;
-    } else {
-      const prefix = `${layer.baseDir}/`;
-      if (!posixRelativePath.startsWith(prefix)) {
-        continue;
-      }
-      localPath = posixRelativePath.slice(prefix.length);
-    }
-
-    if (localPath.length === 0) {
-      continue;
-    }
-
-    const candidate = isDirectory && !localPath.endsWith('/') ? `${localPath}/` : localPath;
-    const result = layer.matcher.test(candidate);
-    if (result.ignored) {
-      ignored = true;
-    } else if (result.unignored) {
-      ignored = false;
-    }
+  if (layers.length === 0) {
+    return false;
   }
 
-  return ignored;
+  const candidate =
+    isDirectory && !posixRelativePath.endsWith('/') ? `${posixRelativePath}/` : posixRelativePath;
+
+  const first = layers[0];
+  if (layers.length === 1 && first !== undefined && first.baseDir === '') {
+    return first.matcher.test(candidate).ignored;
+  }
+
+  return getCombinedMatcher(layers).test(candidate).ignored;
 }

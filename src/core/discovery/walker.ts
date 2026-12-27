@@ -20,6 +20,7 @@ import {
   defaultDiscoveryFs,
   type DiscoveryDiagnostic,
   type DiscoveryDirentLike,
+  type DiscoveryFileSnapshot,
   type DiscoveryFsAdapter,
   type DiscoveryLimits,
   type DiscoveryOptions,
@@ -32,6 +33,22 @@ function compareOrdinal(a: string, b: string): number {
     return 0;
   }
   return a < b ? -1 : 1;
+}
+
+function describeUnsupportedEntryType(entry: DiscoveryDirentLike): string {
+  if (entry.isFIFO?.()) {
+    return 'named pipe (FIFO)';
+  }
+  if (entry.isSocket?.()) {
+    return 'socket';
+  }
+  if (entry.isCharacterDevice?.()) {
+    return 'character device';
+  }
+  if (entry.isBlockDevice?.()) {
+    return 'block device';
+  }
+  return 'unsupported filesystem entry';
 }
 
 function validateLimits(overrides?: Partial<DiscoveryLimits>): DiscoveryLimits {
@@ -63,14 +80,21 @@ async function readBoundedGitignore(
   gitignoreAbsPath: string,
   maxBytes: number,
   canonicalRootPath: string,
+  isExpired: () => boolean,
 ): Promise<
-  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly reason: string }
+  | { readonly ok: true; readonly content: string }
+  | { readonly ok: false; readonly durationExceeded: true }
+  | { readonly ok: false; readonly durationExceeded: false; readonly reason: string }
 > {
   const result = await readBoundedUtf8File(fs, gitignoreAbsPath, maxBytes, {
     verifyWithinRoot: canonicalRootPath,
+    isExpired,
   });
   if (!result.ok) {
-    return { ok: false, reason: result.message };
+    if (result.reason === 'DURATION_EXCEEDED') {
+      return { ok: false, durationExceeded: true };
+    }
+    return { ok: false, durationExceeded: false, reason: result.message };
   }
   return { ok: true, content: result.content };
 }
@@ -91,6 +115,10 @@ export async function discoverRepository(
   });
 
   const files: FileInventoryItem[] = [];
+  const fileSnapshots: Record<string, DiscoveryFileSnapshot> = Object.create(null) as Record<
+    string,
+    DiscoveryFileSnapshot
+  >;
   const diagnostics: DiscoveryDiagnostic[] = [];
   const truncatedReasonSet = new Set<DiscoveryTruncationReason>();
   const normalizeVisitedKey = (absPath: string): string =>
@@ -100,6 +128,7 @@ export async function discoverRepository(
 
   let directoriesVisited = 0;
   let symlinksSkipped = 0;
+  let unsupportedEntriesSkipped = 0;
   let excludedByDefaultCount = 0;
   let excludedByGitignoreCount = 0;
   let diagnosticsSuppressed = 0;
@@ -137,6 +166,23 @@ export async function discoverRepository(
     return clock() - startTime >= limits.maxDurationMs;
   };
 
+  const stopForDuration = (relPath?: string): void => {
+    addTruncation(
+      'max_duration',
+      `Scan duration budget (${limits.maxDurationMs} ms) reached.`,
+      relPath,
+    );
+    stopTraversal = true;
+  };
+
+  const checkDurationBudget = (relPath?: string): boolean => {
+    if (!isDurationExceeded()) {
+      return false;
+    }
+    stopForDuration(relPath);
+    return true;
+  };
+
   const handleSymlink = (entryRelPosix: string, message: string): boolean => {
     symlinksSkipped += 1;
     recordDiagnostic({
@@ -168,17 +214,7 @@ export async function discoverRepository(
     depth: number,
     parentLayers: readonly GitignoreLayer[],
   ): Promise<void> => {
-    if (stopTraversal) {
-      return;
-    }
-
-    if (isDurationExceeded()) {
-      addTruncation(
-        'max_duration',
-        `Scan duration limit (${limits.maxDurationMs} ms) reached.`,
-        dirRelPosix.length > 0 ? dirRelPosix : undefined,
-      );
-      stopTraversal = true;
+    if (stopTraversal || checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
       return;
     }
 
@@ -196,6 +232,10 @@ export async function discoverRepository(
       return;
     }
 
+    if (checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
+      return;
+    }
+
     const entries = [...rawEntries].sort((a, b) => compareOrdinal(a.name, b.name));
 
     let activeLayers: readonly GitignoreLayer[] = parentLayers;
@@ -205,13 +245,20 @@ export async function discoverRepository(
     if (gitignoreEntry !== undefined) {
       const gitignoreAbsPath = path.join(dirAbsPath, gitignoreEntry.name);
       const gitignoreRelPosix = toRepositoryRelativePosixPath(canonicalRootPath, gitignoreAbsPath);
+      if (checkDurationBudget(gitignoreRelPosix)) {
+        return;
+      }
       const readResult = await readBoundedGitignore(
         fs,
         gitignoreAbsPath,
         limits.maxGitignoreSizeBytes,
         canonicalRootPath,
+        isDurationExceeded,
       );
       if (readResult.ok) {
+        if (checkDurationBudget(gitignoreRelPosix)) {
+          return;
+        }
         try {
           const layer = createGitignoreLayer(dirRelPosix, readResult.content, { caseInsensitive });
           activeLayers = [...parentLayers, layer];
@@ -222,7 +269,13 @@ export async function discoverRepository(
             path: gitignoreRelPosix,
           });
         }
+      } else if (readResult.durationExceeded) {
+        stopForDuration(gitignoreRelPosix);
+        return;
       } else {
+        if (checkDurationBudget(gitignoreRelPosix)) {
+          return;
+        }
         recordDiagnostic({
           code: 'GITIGNORE_LIMITATION',
           message: readResult.reason,
@@ -232,17 +285,7 @@ export async function discoverRepository(
     }
 
     for (const entry of entries) {
-      if (stopTraversal) {
-        return;
-      }
-
-      if (isDurationExceeded()) {
-        addTruncation(
-          'max_duration',
-          `Scan duration limit (${limits.maxDurationMs} ms) reached.`,
-          dirRelPosix.length > 0 ? dirRelPosix : undefined,
-        );
-        stopTraversal = true;
+      if (stopTraversal || checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
         return;
       }
 
@@ -309,6 +352,21 @@ export async function discoverRepository(
           continue;
         }
 
+        if (checkDurationBudget(entryRelPosix)) {
+          return;
+        }
+
+        if (!dirLstat.isDirectory()) {
+          unsupportedEntriesSkipped += 1;
+          recordDiagnostic({
+            code: 'UNSUPPORTED_FILE_TYPE',
+            message:
+              'Skipped non-directory entry; only regular files and directories are inspected.',
+            path: entryRelPosix,
+          });
+          continue;
+        }
+
         let realDir;
         try {
           realDir = await fs.realpath(entryAbsPath);
@@ -328,6 +386,10 @@ export async function discoverRepository(
             path: entryRelPosix,
           });
           continue;
+        }
+
+        if (checkDurationBudget(entryRelPosix)) {
+          return;
         }
 
         const visitedKey = normalizeVisitedKey(realDir);
@@ -379,6 +441,21 @@ export async function discoverRepository(
           continue;
         }
 
+        if (!fileLstat.isFile()) {
+          unsupportedEntriesSkipped += 1;
+          recordDiagnostic({
+            code: 'UNSUPPORTED_FILE_TYPE',
+            message:
+              'Skipped non-regular file entry; only regular files and directories are inspected.',
+            path: entryRelPosix,
+          });
+          continue;
+        }
+
+        if (checkDurationBudget(entryRelPosix)) {
+          return;
+        }
+
         if (files.length >= limits.maxFiles) {
           addTruncation(
             'max_files',
@@ -395,11 +472,27 @@ export async function discoverRepository(
           sizeBytes: fileLstat.size,
           isSymlink: false,
         });
+        fileSnapshots[entryRelPosix] = {
+          sizeBytes: fileLstat.size,
+          ...(fileLstat.dev !== undefined ? { dev: fileLstat.dev } : {}),
+          ...(fileLstat.ino !== undefined ? { ino: fileLstat.ino } : {}),
+          ...(fileLstat.mtimeMs !== undefined ? { mtimeMs: fileLstat.mtimeMs } : {}),
+        };
+        continue;
       }
+
+      unsupportedEntriesSkipped += 1;
+      recordDiagnostic({
+        code: 'UNSUPPORTED_FILE_TYPE',
+        message: `Skipped ${describeUnsupportedEntryType(entry)}; only regular files and directories are inspected.`,
+        path: entryRelPosix,
+      });
     }
   };
 
-  await walkDirectory(canonicalRootPath, '', 0, []);
+  if (!checkDurationBudget()) {
+    await walkDirectory(canonicalRootPath, '', 0, []);
+  }
 
   files.sort((a, b) => compareOrdinal(a.path, b.path));
   const truncatedReasons = [...truncatedReasonSet].sort(compareOrdinal);
@@ -408,6 +501,7 @@ export async function discoverRepository(
   return {
     canonicalRootPath,
     files,
+    fileSnapshots,
     complete: truncatedReasons.length === 0,
     truncatedReasons,
     limits,
@@ -415,6 +509,7 @@ export async function discoverRepository(
       directoriesVisited,
       filesDiscovered: files.length,
       symlinksSkipped,
+      unsupportedEntriesSkipped,
       excludedByDefaultCount,
       excludedByGitignoreCount,
       diagnosticsRecorded: diagnostics.length,

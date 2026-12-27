@@ -110,4 +110,49 @@ describe('.gitignore layers', () => {
     ).toBe(true);
     expect(isIgnoredByGitignoreLayers([rootLayer, nestedLayer], 'local.tmp', false)).toBe(false);
   });
+
+  it('keeps child negated files ignored when their parent directory remains ignored (Case A)', () => {
+    const rootLayer = createGitignoreLayer('', 'build/\n!build/important.txt\n', {
+      caseInsensitive: true,
+    });
+
+    expect(isIgnoredByGitignoreLayers([rootLayer], 'build', true)).toBe(true);
+    expect(isIgnoredByGitignoreLayers([rootLayer], 'build/important.txt', false)).toBe(true);
+  });
+
+  it('allows child re-inclusion when both parent directory and child are re-included (Case B)', () => {
+    const rootLayer = createGitignoreLayer('', 'build/\n!build/\nbuild/*\n!build/important.txt\n', {
+      caseInsensitive: true,
+    });
+
+    expect(isIgnoredByGitignoreLayers([rootLayer], 'build', true)).toBe(false);
+    expect(isIgnoredByGitignoreLayers([rootLayer], 'build/important.txt', false)).toBe(false);
+    expect(isIgnoredByGitignoreLayers([rootLayer], 'build/other.txt', false)).toBe(true);
+  });
+
+  it('prevents a nested .gitignore from bypassing an ignored ancestor directory (Case C)', () => {
+    const rootLayer = createGitignoreLayer('', 'logs/\na/\n', { caseInsensitive: true });
+    const logsLayer = createGitignoreLayer('logs', '!important.txt\n', { caseInsensitive: true });
+    const deepLayer = createGitignoreLayer('a/b', '!keep.txt\n', { caseInsensitive: true });
+
+    expect(isIgnoredByGitignoreLayers([rootLayer, logsLayer], 'logs/important.txt', false)).toBe(
+      true,
+    );
+    expect(isIgnoredByGitignoreLayers([rootLayer, deepLayer], 'a/b/keep.txt', false)).toBe(true);
+  });
+
+  it('supports unignoring a nested directory in a parent-visible nested .gitignore while keeping other rules active', () => {
+    const rootLayer = createGitignoreLayer('', 'sub/\n*.log\n', { caseInsensitive: true });
+    const packagesLayer = createGitignoreLayer('packages', '!sub/\n', { caseInsensitive: true });
+
+    expect(isIgnoredByGitignoreLayers([rootLayer, packagesLayer], 'packages/sub', true)).toBe(
+      false,
+    );
+    expect(
+      isIgnoredByGitignoreLayers([rootLayer, packagesLayer], 'packages/sub/file.txt', false),
+    ).toBe(false);
+    expect(
+      isIgnoredByGitignoreLayers([rootLayer, packagesLayer], 'packages/sub/app.log', false),
+    ).toBe(true);
+  });
 });

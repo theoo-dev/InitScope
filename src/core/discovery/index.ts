@@ -7,6 +7,7 @@ export {
   type DiscoveryDiagnosticCode,
   type DiscoveryDirentLike,
   type DiscoveryFileHandle,
+  type DiscoveryFileSnapshot,
   type DiscoveryFsAdapter,
   type DiscoveryLimits,
   type DiscoveryLstatLike,
