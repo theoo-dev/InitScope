@@ -9,11 +9,49 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 2 — Core Domain and Report Contracts:** `COMPLETE / MERGED`
 - **Phase 3 — Safe Repository Discovery and File Inventory:** `COMPLETE / MERGED`
 - **Phase 4 — Fingerprinting and Profile Selection:** `COMPLETE / MERGED`
-- **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `IN PROGRESS`
+- **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `COMPLETE / MERGED`
+- **Phase 6 — Environment Consistency:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, and safe read-only ecosystem metadata parsers are implemented. Environment/doc/config validation rules, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, and secret-safe environment consistency checks are implemented. Documentation command validation, cross-file configuration validation, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Environment Consistency (Phase 6)
+
+Exported from `src/core/environment` and re-exported from `src/index.ts` (independent of Commander.js and CLI presentation; zero new dependencies added):
+
+- **`evaluateEnvironmentConsistency(discovery, options?)`** — Compares statically recognized environment-variable references and explicitly supplied `requiredVariables` (future Phase 9 config seam) against safe example environment files (`.env.example`, `.env.sample`, `.env.template`). Every content read goes strictly through Phase 3 `readRepositoryTextFile`.
+- **Supported source syntax** (bounded, iterative lexical scanners ignoring comments, unrelated strings, regex literals, template text, PHP heredocs/HTML outside `<?php`/`<?=`, and Java text blocks; no source snippets or dynamic expressions retained):
+  - **JavaScript / TypeScript** (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`): `process.env.NAME`, `process.env["NAME"]`, `process.env['NAME']` (plus optional chaining).
+  - **PHP** (`.php`): `getenv('NAME')`, `getenv("NAME")`, `$_ENV['NAME']`, `$_ENV["NAME"]`, `$_SERVER['NAME']`, `$_SERVER["NAME"]`.
+  - **Java** (`.java`): `System.getenv("NAME")` and `java.lang.System.getenv("NAME")`.
+- **Dynamic / whole-map access (never guessed):** `process.env[expr]`, ``process.env[`...${x}`]``, `getenv($var)`, `getenv()`, `$_ENV[$var]`, `$_SERVER[$var]`, `System.getenv(expr)`, and `System.getenv()` emit aggregated `ENV003` (`not_checked`) observations.
+- **Example environment parser (`parseExampleEnvFile`):** Accepts **only** `.env.example`, `.env.sample`, and `.env.template` (case-insensitively). Supports blank lines, `#` comments, `KEY=value`, optional `export` prefix, quoted/unquoted/multiline values, and values containing `=`. **Extracts variable names only** — assignment values are discarded immediately and never stored in metadata, findings, diagnostics, or logs.
+- **Secret-safety guarantee:** InitScope **never** opens, inspects, or reads actual `.env`, `.env.local`, `.env.production`, or other secret-bearing files. They are excluded from candidate lists before calling `readRepositoryTextFile` (in addition to Phase 3's `isSensitiveFilePath` guard).
+- **Project / subproject association:** Scopes are derived from Phase 5 `metadata` (when supplied) or manifest directories (`package.json`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`). Sibling subprojects are strictly isolated — an example file inside one subproject never satisfies another subproject. Ambiguous root-level example files when only subprojects exist emit `AMBIGUOUS_PROJECT_ASSOCIATION` and mark missing local coverage as `not_checked`.
+
+### Environment Rule IDs (`ENVIRONMENT_RULES`)
+
+| Rule ID  | Category      | Status                    | Severity  | Support Level | Meaning                                                                                                          |
+| -------- | ------------- | ------------------------- | --------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ENV001` | `environment` | `warning` / `not_checked` | `warning` | `stable`      | Referenced or explicitly required variable absent from applicable example file (`not_checked` if ambiguous)      |
+| `ENV002` | `environment` | `info`                    | `info`    | `heuristic`   | Documented variable appears unused in supported static patterns (suppressed if discovery/source scan incomplete) |
+| `ENV003` | `environment` | `not_checked`             | `info`    | `stable`      | Dynamic or whole-map environment access cannot be verified statically (aggregated per file and pattern)          |
+
+### Environment Resource Limits (`DEFAULT_ENVIRONMENT_LIMITS`)
+
+| Limit                  | Default             | Rationale                                                         |
+| ---------------------- | ------------------- | ----------------------------------------------------------------- |
+| `maxSourceFiles`       | `500`               | Caps supported source files scanned in one pass                   |
+| `maxExampleFiles`      | `25`                | Caps `.env.example` / `.env.sample` / `.env.template` files       |
+| `maxFileSizeBytes`     | `524,288` (512 KiB) | Per-file cap forwarded to `readRepositoryTextFile`                |
+| `maxAggregateBytes`    | `8,388,608` (8 MiB) | Bounds total bytes read across example and source files           |
+| `maxReferences`        | `5,000`             | Caps combined static and dynamic reference observations           |
+| `maxDistinctVariables` | `1,000`             | Caps distinct declared variable names tracked globally            |
+| `maxFindings`          | `500`               | Bounds emitted findings (`stats.findingsSuppressed` tracked)      |
+| `maxDiagnostics`       | `500`               | Bounds diagnostic records (`stats.diagnosticsSuppressed` tracked) |
+
+Candidate files are ordered by `(depth, ordinalPath)` before applying budgets; exceeding any cap records `truncated: true`, `truncatedReasons`, and `LIMIT_REACHED` (subject to `maxDiagnostics`).
 
 ## Ecosystem Parsers and Normalized Metadata (Phase 5)
 
@@ -232,7 +270,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No environment/doc/config validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
+- No documentation command checks, cross-file configuration validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
 - FR-009 (Dockerfile and Docker Compose relationship checks) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
