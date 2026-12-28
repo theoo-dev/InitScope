@@ -1,6 +1,9 @@
 import type { ConfigurationCrossValidationOptions } from '../core/configuration/index.js';
 import type { DiscoveryOptions } from '../core/discovery/index.js';
-import { DEFAULT_DOCUMENTATION_LIMITS } from '../core/documentation/index.js';
+import {
+  DEFAULT_DOCUMENTATION_LIMITS,
+  type DocumentationEvaluationOptions,
+} from '../core/documentation/index.js';
 import {
   DEFAULT_ENVIRONMENT_LIMITS,
   type EnvironmentEvaluationOptions,
@@ -79,6 +82,31 @@ export function buildEnvironmentOptionsFromConfig(
 }
 
 /**
+ * Maps repository configuration tighter file-size caps into Phase 7 documentation options.
+ *
+ * A larger `scan.limits.maxFileSizeBytes` value cannot weaken Phase 7's built-in 512 KiB
+ * (`DEFAULT_DOCUMENTATION_LIMITS.maxFileSizeBytes`) safety ceiling; smaller values tighten it.
+ * Explicit `overrides.limits.maxFileSizeBytes` still take precedence.
+ */
+export function buildDocumentationOptionsFromConfig(
+  configOrResolved: NormalizedRepositoryConfig | ResolvedRepositoryConfig,
+  overrides: DocumentationEvaluationOptions = {},
+): DocumentationEvaluationOptions {
+  const config = unwrapConfig(configOrResolved);
+  const configuredDocMaxFileBytes = Math.min(
+    DEFAULT_DOCUMENTATION_LIMITS.maxFileSizeBytes,
+    config.scan.limits.maxFileSizeBytes,
+  );
+  return {
+    ...overrides,
+    limits: {
+      maxFileSizeBytes: configuredDocMaxFileBytes,
+      ...overrides.limits,
+    },
+  };
+}
+
+/**
  * Maps repository configuration check toggles, required environment variable names, and
  * tighter per-file safety caps into Phase 8 configuration cross-validation options without
  * duplicating evaluators.
@@ -94,17 +122,7 @@ export function buildConfigurationCrossValidationOptionsFromConfig(
 ): ConfigurationCrossValidationOptions {
   const config = unwrapConfig(configOrResolved);
   const envOptions = buildEnvironmentOptionsFromConfig(config, overrides.environmentOptions);
-  const configuredDocMaxFileBytes = Math.min(
-    DEFAULT_DOCUMENTATION_LIMITS.maxFileSizeBytes,
-    config.scan.limits.maxFileSizeBytes,
-  );
-  const docOptions = {
-    ...overrides.documentationOptions,
-    limits: {
-      maxFileSizeBytes: configuredDocMaxFileBytes,
-      ...overrides.documentationOptions?.limits,
-    },
-  };
+  const docOptions = buildDocumentationOptionsFromConfig(config, overrides.documentationOptions);
 
   return {
     ...overrides,

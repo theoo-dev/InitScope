@@ -21,3 +21,5 @@ export * from './core/environment/index.js';
 export * from './core/documentation/index.js';
 export * from './core/configuration/index.js';
 export * from './config/index.js';
+export * from './git/index.js';
+export * from './core/scanner/index.js';

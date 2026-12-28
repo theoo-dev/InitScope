@@ -13,11 +13,24 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 6 — Environment Consistency:** `COMPLETE / MERGED`
 - **Phase 7 — Documentation Consistency:** `COMPLETE / MERGED`
 - **Phase 8 — Configuration Cross-Validation:** `COMPLETE / MERGED`
-- **Phase 9 — Repository Configuration (`initscope.config.json`):** `IN PROGRESS`
+- **Phase 9 — Repository Configuration (`initscope.config.json`):** `COMPLETE / MERGED`
+- **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, and optional repository configuration (`initscope.config.json` schema, loader, precedence, `config init`, and module integration helpers) are implemented. CLI report rendering, exit-code threshold integration, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, and status-based exit codes are implemented. Local scan history (Phase 11), HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Scanning, Reporting, and Exit Codes (Phase 10)
+
+Exported from `src/core/scanner`, `src/core/reports`, `src/git`, and re-exported from `src/index.ts` (zero new dependencies added):
+
+- **`initscope scan [path]`** runs the full read-only pipeline (`loadRepositoryConfig` → `discoverRepository` → `fingerprintRepository` → `selectProfiles` → `parseRepositoryMetadata` → enabled Phase 6/7/8 checks → single validated canonical `ScanReport` with `RULE_SET_VERSION = "0.1.0"`).
+- **Single-source rendering:** Both terminal output (`renderTerminalReport`) and canonical JSON (`serializeScanReport`) render from the **same** validated `ScanReport` object without recalculating summary counters or re-evaluating rules.
+- **Terminal output (default):** Displays project/profile/version/timestamp metadata, summary counters, and grouped findings (`Errors`, `Warnings`, `Informational`, `Not Checked`, `Passed`, `Not Applicable`) wrapped cleanly for narrow widths (`>= 40` columns). ANSI colors are enabled only when stdout is an interactive TTY, `NO_COLOR` is unset/empty, and `TERM !== "dumb"`. Never prints absolute local repository paths.
+- **JSON output (`--format json`):** Emits only canonical JSON to stdout (no banners or progress text). No ANSI sequences are ever included in JSON.
+- **JSON file export (`--format json --output <path>`):** Resolves relative output paths against the CLI current working directory, writes exclusively (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuses to overwrite existing files (`OUTPUT_ALREADY_EXISTS`, exit `2`), cleans up partial files on write failure, and emits no JSON to stdout when exporting to a file. Requires `--format json`.
+- **Read-only Git metadata (`src/git`):** Best-effort optional `branch` and `commit` read directly from `.git/` using bounded read-only file access (loose refs + `packed-refs`, symlink `.git` skipped, zero subprocess/shell execution).
+- **Status-based failure threshold:** Uses the resolved `failurePolicy.failOn` (`CLI --fail-on > explicit --config > auto initscope.config.json > default "error"`). Evaluates finding **`status`**, never `severity` alone (`pass` with `severity: "error"` and `not_checked` with `severity: "warning"` never fail a scan).
 
 ## Repository Configuration (Phase 9)
 
@@ -343,37 +356,37 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Available Commands (Current Status)
 
-| Command                        | Current Behavior                                                                                                                                                                   |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initscope --help` (`-h`)      | Displays top-level help and exits `0`                                                                                                                                              |
-| `initscope --version` (`-V`)   | Prints the version from `package.json` and exits `0`                                                                                                                               |
-| `initscope scan [path]`        | Validates CLI options, target directory, and repository configuration (`initscope.config.json` / `--config` / `--no-config`), then reports `Error [NOT_IMPLEMENTED]` and exits `2` |
-| `initscope profiles list`      | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                    |
-| `initscope history`            | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                    |
-| `initscope config init [path]` | Creates a safe starter `initscope.config.json` in `path` (or cwd) without overwriting existing files (`CONFIG_ALREADY_EXISTS`, exit `2`)                                           |
+| Command                        | Current Behavior                                                                                                                                                             |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initscope --help` (`-h`)      | Displays top-level help and exits `0`                                                                                                                                        |
+| `initscope --version` (`-V`)   | Prints the version from `package.json` and exits `0`                                                                                                                         |
+| `initscope scan [path]`        | Runs the read-only scan pipeline, renders terminal or canonical JSON output (stdout or `--output <path>`), and exits `0`, `1`, or `2` based on status-based threshold policy |
+| `initscope profiles list`      | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                              |
+| `initscope history`            | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                              |
+| `initscope config init [path]` | Creates a safe starter `initscope.config.json` in `path` (or cwd) without overwriting existing files (`CONFIG_ALREADY_EXISTS`, exit `2`)                                     |
 
 ## `scan` Options
 
-| Option                  | Allowed Values                                                    | Default    | Notes                                                                                                              |
-| ----------------------- | ----------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------ |
-| `--profile <name>`      | `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` | `auto`     | Validated only; profile evaluation is not yet implemented. `containerized` is rejected (deferred under FR-009).    |
-| `--format <format>`     | `terminal`, `json`                                                | `terminal` | Validated only; CLI report generation is not yet implemented. `html` is rejected (deferred under FR-012).          |
-| `--config <path>`       | Non-empty path                                                    | —          | Path to explicit `initscope.config.json` inside the target repository root. Cannot be combined with `--no-config`. |
-| `--no-config`           | Flag                                                              | `false`    | Disables automatic root `initscope.config.json` discovery. Cannot be combined with `--config`.                     |
-| `--fail-on <threshold>` | `error`, `warning`                                                | `error`    | Validated only; threshold evaluation against scan findings is not yet implemented.                                 |
+| Option                  | Allowed Values                                                    | Default    | Notes                                                                                                                            |
+| ----------------------- | ----------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--profile <name>`      | `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` | `auto`     | Overrides configured profile when explicitly supplied. `containerized` is rejected (deferred under FR-009).                      |
+| `--format <format>`     | `terminal`, `json`                                                | `terminal` | Selects terminal or canonical JSON rendering from the same `ScanReport`. `html` is rejected (deferred under FR-012).             |
+| `--output <path>`       | File path                                                         | —          | Writes canonical JSON to an explicit file (requires `--format json`; resolved against cwd; refuses to overwrite existing files). |
+| `--config <path>`       | Non-empty path                                                    | —          | Path to explicit `initscope.config.json` inside the target repository root. Cannot be combined with `--no-config`.               |
+| `--no-config`           | Flag                                                              | `false`    | Disables automatic root `initscope.config.json` discovery. Cannot be combined with `--config`.                                   |
+| `--fail-on <threshold>` | `error`, `warning`                                                | `error`    | Overrides configured failure threshold when explicitly supplied. Evaluated against finding `status`, not `severity` alone.       |
 
 ## Exit Codes
 
-| Code | Meaning                                                                                                                                       |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Command completed successfully (e.g., `--help`, `--version`)                                                                                  |
-| `1`  | Reserved for completed scans where findings meet the configured `--fail-on` threshold (not triggered yet because scanning is not implemented) |
-| `2`  | Operational, argument, path, unknown command/option, internal, or transitional `NOT_IMPLEMENTED` error                                        |
+| Code | Meaning                                                                                                                     |
+| ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Scan or command completed and no finding met the effective failure threshold                                                |
+| `1`  | Scan completed, and at least one finding met or exceeded the effective failure threshold (`status: "error"` or `"warning"`) |
+| `2`  | Operational, argument, path, config, report validation, output write, unknown command/option, or `NOT_IMPLEMENTED` error    |
 
 ## Current Limitations
 
-- No CLI JSON/terminal report output or threshold exit-code integration (Phase 10) or local scan history (Phase 11) exist yet.
-- The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
+- Local scan history (Phase 11) and `profiles list` are not yet implemented.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
 

@@ -21,6 +21,7 @@ export type FailOnOption = (typeof ALLOWED_FAIL_ON)[number];
 export interface RawScanOptions {
   readonly profile?: string;
   readonly format?: string;
+  readonly outputPath?: string;
   readonly explicitConfigPath?: string;
   readonly hasNoConfigFlag?: boolean;
   readonly failOn?: string;
@@ -29,6 +30,7 @@ export interface RawScanOptions {
 export interface ValidatedScanOptions {
   readonly profile: ProfileOption;
   readonly format: FormatOption;
+  readonly outputPath?: string;
   readonly configPath?: string;
   readonly noConfig: boolean;
   readonly failOn: FailOnOption;
@@ -97,9 +99,23 @@ export function validateScanOptions(raw: RawScanOptions): ValidatedScanOptions {
     });
   }
 
+  const outputPath = raw.outputPath;
+  if (outputPath !== undefined && (outputPath.trim().length === 0 || outputPath.includes('\0'))) {
+    throw new CliError('INVALID_ARGUMENT', 'Report output path cannot be empty or invalid.', {
+      hint: 'Provide a valid file path with --output <path>.',
+    });
+  }
+
+  if (outputPath !== undefined && format !== 'json') {
+    throw new CliError('INVALID_ARGUMENT', 'Option "--output" requires "--format json".', {
+      hint: 'Run with "--format json --output <path>" to export a canonical JSON report.',
+    });
+  }
+
   return {
     profile,
     format,
+    ...(outputPath !== undefined ? { outputPath } : {}),
     ...(configPath !== undefined ? { configPath } : {}),
     noConfig: hasNoConfig,
     failOn,

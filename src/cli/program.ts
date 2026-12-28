@@ -1,5 +1,7 @@
 import { Command, CommanderError } from 'commander';
 
+import type { DiscoveryFsAdapter } from '../core/discovery/index.js';
+import type { ReportOutputFsAdapter } from '../core/reports/index.js';
 import {
   CliError,
   EXIT_CODES,
@@ -21,7 +23,13 @@ export interface CliRuntimeDeps {
   readonly cwd?: string;
   readonly handlers?: CliHandlers;
   readonly fsAccess?: PathAccessAdapter;
+  readonly fs?: DiscoveryFsAdapter;
+  readonly reportOutputFs?: ReportOutputFsAdapter;
   readonly version?: string;
+  readonly isTTY?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly terminalWidth?: number;
+  readonly now?: () => string;
   readonly stdout?: (chunk: string) => void;
   readonly stderr?: (chunk: string) => void;
 }
@@ -29,12 +37,14 @@ export interface CliRuntimeDeps {
 interface RawCommanderScanValues {
   readonly profile?: string;
   readonly format?: string;
+  readonly output?: string;
   readonly failOn?: string;
 }
 
 const SCAN_VALUE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['--profile', 'a profile name'],
   ['--format', 'a report format'],
+  ['--output', 'an output file path'],
   ['--config', 'a configuration file path'],
   ['--fail-on', 'a failure threshold'],
 ]);
@@ -189,10 +199,11 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
   // Scan command
   const scanCommand = program
     .command('scan')
-    .description('Validate readiness of a local repository directory (currently CLI shell only)')
+    .description('Scan a local repository directory for readiness and configuration consistency')
     .argument('[path]', 'target repository directory path (defaults to current working directory)')
     .option('--profile <name>', `repository profile (${ALLOWED_PROFILES.join(', ')})`, 'auto')
     .option('--format <format>', `report format (${ALLOWED_FORMATS.join(', ')})`, 'terminal')
+    .option('--output <path>', 'write canonical JSON report to a file (requires --format json)')
     .option('--config <path>', 'path to an explicit initscope.config.json file')
     .option(
       '--no-config',
@@ -201,12 +212,16 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
     .option('--fail-on <threshold>', `failure threshold (${ALLOWED_FAIL_ON.join(', ')})`, 'error');
 
   let explicitConfigPath: string | undefined;
+  let explicitOutputPath: string | undefined;
   let hasNoConfigFlag = false;
   let hasExplicitProfile = false;
   let hasExplicitFailOn = false;
 
   scanCommand.on('option:config', (value: string) => {
     explicitConfigPath = value;
+  });
+  scanCommand.on('option:output', (value: string) => {
+    explicitOutputPath = value;
   });
   scanCommand.on('option:no-config', () => {
     hasNoConfigFlag = true;
@@ -222,6 +237,7 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
     const options = validateScanOptions({
       profile: rawOpts.profile,
       format: rawOpts.format,
+      outputPath: explicitOutputPath,
       explicitConfigPath,
       hasNoConfigFlag,
       failOn: rawOpts.failOn,
@@ -237,7 +253,21 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
       ...(hasExplicitFailOn ? { failOn: options.failOn } : {}),
     };
 
-    commandExitCode = await handlers.scan({ targetPath, options }, { cliOverrides });
+    commandExitCode = await handlers.scan(
+      { targetPath, options },
+      {
+        cliOverrides,
+        cwd: deps.cwd,
+        version,
+        stdout,
+        isTTY: deps.isTTY,
+        env: deps.env,
+        terminalWidth: deps.terminalWidth,
+        now: deps.now,
+        fs: deps.fs,
+        reportOutputFs: deps.reportOutputFs,
+      },
+    );
   });
 
   configureCommandIO(scanCommand, stdout);
@@ -308,7 +338,13 @@ export async function runCli(
       cwd: deps.cwd,
       handlers: deps.handlers,
       fsAccess: deps.fsAccess,
+      fs: deps.fs,
+      reportOutputFs: deps.reportOutputFs,
       version: deps.version,
+      isTTY: deps.isTTY,
+      env: deps.env,
+      terminalWidth: deps.terminalWidth,
+      now: deps.now,
       stdout,
     });
 
