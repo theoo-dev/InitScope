@@ -859,6 +859,28 @@ describe('InitScope CLI shell', () => {
       expect(scanInside.stderr.toLowerCase()).toContain('inside the scanned repository');
       expect(() => JSON.parse(scanInside.stdout)).not.toThrow();
       await expect(stat(insideRepoHistory)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Canonical ancestor verification failure warns cleanly without breaking JSON stdout or exit 0
+      const inaccessibleAncestor = path.join(historyRoot, 'denied-parent');
+      const nestedUnderDenied = path.join(inaccessibleAncestor, 'missing', 'v1');
+      const ancestorFailFs: HistoryFsAdapter = {
+        ...defaultHistoryFs,
+        realpath: async (targetPath) => {
+          if (path.resolve(targetPath) === path.resolve(inaccessibleAncestor)) {
+            throw Object.assign(new Error(`EACCES ${inaccessibleAncestor}`), { code: 'EACCES' });
+          }
+          return defaultHistoryFs.realpath(targetPath);
+        },
+      };
+      const scanAncestorFail = await invokeCli(['scan', tempRoot, '--format', 'json'], {
+        historyDir: nestedUnderDenied,
+        historyFs: ancestorFailFs,
+      });
+      expect(scanAncestorFail.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(scanAncestorFail.stderr).toContain('Warning:');
+      expect(scanAncestorFail.stderr).not.toContain(inaccessibleAncestor);
+      expect(scanAncestorFail.stderr).not.toContain(historyRoot);
+      expect(() => JSON.parse(scanAncestorFail.stdout)).not.toThrow();
     });
 
     it('respects NO_COLOR and TERM=dumb for history command output', async () => {

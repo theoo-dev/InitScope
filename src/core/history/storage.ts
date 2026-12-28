@@ -136,6 +136,38 @@ export function formatShortHistoryId(id: string): string {
   return id.slice(0, 12);
 }
 
+function isMissingPathError(error: unknown): boolean {
+  const code = getNodeErrorCode(error);
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function skippedInsideTargetRepoResult(): SaveHistoryResult {
+  return {
+    saved: false,
+    reason: 'STORAGE_INSIDE_TARGET_REPO',
+    warning:
+      'Skipped saving local scan history because the resolved history directory is inside the scanned repository.',
+  };
+}
+
+async function resolveCanonicalTargetRoot(
+  targetRepositoryRoot: string,
+  fs: HistoryFsAdapter,
+): Promise<string> {
+  try {
+    return await fs.realpath(targetRepositoryRoot);
+  } catch (error) {
+    throw new HistoryError(
+      'HISTORY_WRITE_FAILED',
+      'Unable to verify the canonical target repository path for local scan history.',
+      {
+        hint: 'Check filesystem permissions for the target repository directory.',
+        cause: error,
+      },
+    );
+  }
+}
+
 async function resolveCanonicalAncestorPath(
   targetPath: string,
   fs: HistoryFsAdapter,
@@ -148,10 +180,28 @@ async function resolveCanonicalAncestorPath(
       const realCurrent = await fs.realpath(current);
       const relative = path.relative(current, resolved);
       return relative.length === 0 ? realCurrent : path.join(realCurrent, relative);
-    } catch {
+    } catch (error) {
+      if (!isMissingPathError(error)) {
+        throw new HistoryError(
+          'HISTORY_WRITE_FAILED',
+          'Unable to verify the canonical local scan history directory path.',
+          {
+            hint: 'Check filesystem permissions for the local InitScope history directory.',
+            cause: error,
+          },
+        );
+      }
+
       const parent = path.dirname(current);
       if (parent === current) {
-        return resolved;
+        throw new HistoryError(
+          'HISTORY_WRITE_FAILED',
+          'Unable to verify the canonical local scan history directory path.',
+          {
+            hint: 'Ensure the local InitScope history directory resides on an accessible filesystem root.',
+            cause: error,
+          },
+        );
       }
       current = parent;
     }
@@ -163,13 +213,7 @@ async function isStorageInsideTargetRepository(
   targetRepositoryRoot: string,
   fs: HistoryFsAdapter,
 ): Promise<boolean> {
-  let canonicalRepoRoot: string;
-  try {
-    canonicalRepoRoot = await fs.realpath(targetRepositoryRoot);
-  } catch {
-    canonicalRepoRoot = path.resolve(targetRepositoryRoot);
-  }
-
+  const canonicalRepoRoot = await resolveCanonicalTargetRoot(targetRepositoryRoot, fs);
   const resolvedStorageDir = path.resolve(storageDir);
   if (isPathWithinRoot(canonicalRepoRoot, resolvedStorageDir)) {
     return true;
@@ -237,12 +281,7 @@ export async function saveHistoryRecord(
     options.targetRepositoryRoot !== undefined &&
     (await isStorageInsideTargetRepository(storageDir, options.targetRepositoryRoot, fs))
   ) {
-    return {
-      saved: false,
-      reason: 'STORAGE_INSIDE_TARGET_REPO',
-      warning:
-        'Skipped saving local scan history because the resolved history directory is inside the scanned repository.',
-    };
+    return skippedInsideTargetRepoResult();
   }
 
   try {
@@ -291,12 +330,7 @@ export async function saveHistoryRecord(
     options.targetRepositoryRoot !== undefined &&
     (await isStorageInsideTargetRepository(canonicalStorageDir, options.targetRepositoryRoot, fs))
   ) {
-    return {
-      saved: false,
-      reason: 'STORAGE_INSIDE_TARGET_REPO',
-      warning:
-        'Skipped saving local scan history because the resolved history directory is inside the scanned repository.',
-    };
+    return skippedInsideTargetRepoResult();
   }
 
   const utcStamp = formatUtcTimestampForFilename(canonicalReport.timestamp);
