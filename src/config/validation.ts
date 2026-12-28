@@ -232,10 +232,10 @@ function validateExcludePattern(pattern: string, index: number): ConfigValidatio
       keyword: 'invalidExcludePattern',
     };
   }
-  if (normalized === '.' || normalized === './') {
+  if (normalized === '.' || normalized === './' || normalized === '/') {
     return {
       path: issuePath,
-      message: 'exclusion pattern must not exclude the entire repository root',
+      message: 'exclusion pattern must not be empty or target the entire repository root',
       keyword: 'invalidExcludePattern',
     };
   }

@@ -220,18 +220,36 @@ describe('validateRepositoryConfig', () => {
       '#comment',
       '!node_modules/**',
       '../outside/**',
+      '/../outside',
       'apps/../../secret',
       'C:\\Windows\\System32',
       '\\\\server\\share\\dir',
       '//server/share/dir',
       '.',
       './',
+      '/',
+      '\\',
       'foo\nbar',
       'foo\0bar',
     ];
     for (const pattern of badExcludes) {
       const res = validateRepositoryConfig({ version: 1, scan: { exclude: [pattern] } });
       expect(res.valid, `expected exclude pattern ${JSON.stringify(pattern)} to fail`).toBe(false);
+    }
+
+    const rootAnchoredExcludes = ['/generated', '/generated/', '/generated/**', '/etc/**'];
+    const anchoredRes = validateRepositoryConfig({
+      version: 1,
+      scan: { exclude: rootAnchoredExcludes },
+    });
+    expect(anchoredRes.valid).toBe(true);
+    if (anchoredRes.valid) {
+      expect(anchoredRes.config.scan.exclude).toEqual([
+        '/etc/**',
+        '/generated',
+        '/generated/',
+        '/generated/**',
+      ]);
     }
 
     const secretAssign = validateRepositoryConfig({

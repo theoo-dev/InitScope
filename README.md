@@ -33,8 +33,8 @@ Exported from `src/config` and re-exported from `src/index.ts` (independent of C
 - **Supported properties & defaults:**
   - `version` (required integer, must be `1`)
   - `profile` (default `'auto'`; `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic`; `containerized` rejected as deferred under FR-009)
-  - `scan.exclude` (default `[]`; additive repository-relative patterns; max 200 entries; rejects `!` negations, `..`, drive/UNC prefixes, newlines, and NUL; built-in exclusions always run first)
-  - `scan.limits` (`maxFiles`: `10000` [`1..100000`], `maxFileSizeBytes`: `1048576` [`1..10485760`], `maxDepth`: `25` [`0..100`], `maxDurationMs`: `30000` [`1..300000`])
+  - `scan.exclude` (default `[]`; additive repository-relative patterns; max 200 entries; rejects `!` negations, `#` comments, `..`, `.`, `./`, bare `/`, drive/UNC prefixes, newlines, and NUL; a single leading `/` anchors matching to the repository root per gitignore semantics, never an OS path; built-in exclusions always run first)
+  - `scan.limits` (`maxFiles`: `10000` [`1..100000`], `maxFileSizeBytes`: `1048576` [`1..10485760`], `maxDepth`: `25` [`0..100`], `maxDurationMs`: `30000` [`1..300000`]). **Per-analyzer cap note:** `scan.limits.maxFileSizeBytes` applies directly to Phase 3 discovery, while Phase 6 environment and Phase 7 documentation integration keep their built-in `512 KiB` (`524,288` B) ceiling (`min(512 KiB, configured)` — smaller values tighten them, larger values do not weaken them). Phase 5 parsers retain their own `512 KiB` default unless overridden directly. Explicit `overrides` passed to `build*OptionsFromConfig` take precedence.
   - `checks` (`environmentConsistency`, `documentationConsistency`, `configurationCrossValidation`, all default `true`; Docker check keys rejected as deferred under FR-009)
   - `environment.required` (default `[]`; variable names only matching `^[A-Za-z_][A-Za-z0-9_]*$`; `KEY=value` rejected)
   - `failurePolicy.failOn` (default `'error'`; `'error'` or `'warning'`)

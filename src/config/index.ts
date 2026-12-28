@@ -51,8 +51,11 @@ export {
 
 export {
   createStarterConfigTemplate,
+  defaultStarterConfigFs,
   serializeStarterConfigTemplate,
   writeStarterConfigFile,
+  type StarterConfigFsAdapter,
+  type StarterConfigWriteHandle,
   type WriteStarterConfigOptions,
   type WriteStarterConfigResult,
 } from './template.js';

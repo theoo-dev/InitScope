@@ -50,9 +50,23 @@ All objects enforce `additionalProperties: false`. Unknown keys and unsupported 
 
 ### `scan.exclude` Safety Restrictions
 
-- Rejects whitespace-only strings, NUL/newline/CR characters, leading `#` comment strings, leading `!` negation patterns, `..` traversal segments, `.`, Windows drive prefixes (`C:`), and UNC prefixes (`\\` / `//`).
+- Rejects whitespace-only strings, NUL/newline/CR characters, leading `#` comment strings, leading `!` negation patterns, `..` traversal segments, `.`, `./`, bare `/`, Windows drive prefixes (`C:`), and UNC/double-slash prefixes (`\\` / `//`).
+- A **single leading `/`** (for example `/generated`, `/generated/`, `/generated/**`, or `/etc/**`) follows standard gitignore semantics and anchors matching to the **repository root**, never to an operating-system filesystem path. For example, `/generated` excludes `<repo>/generated` while keeping `<repo>/packages/app/generated`, and `/etc/**` matches only `<repo>/etc/...` inside the discovered repository inventory.
 - Built-in directory exclusions (`.git`, `node_modules`, `vendor`, `dist`, `build`, `coverage`) are always enforced before config exclusions and cannot be undone.
-- To prune a directory before descending into it, use directory-matching patterns such as `**/generated` or `generated/` (whereas `generated/**` excludes entries _inside_ `generated/` after listing it, following standard gitignore semantics).
+- To prune a directory before descending into it, use directory-matching patterns such as `**/generated`, `generated/`, or `/generated` (whereas `generated/**` excludes entries _inside_ `generated/` after listing it, following standard gitignore semantics).
+
+### File-Size Limit Scope (`scan.limits.maxFileSizeBytes`)
+
+`scan.limits.maxFileSizeBytes` configures the **repository discovery** per-file limit (default `1 MiB` / `1,048,576` B, allowed `1`–`10,485,760` B). Downstream static analyzers keep their own stricter built-in safety ceilings and are **not** raised automatically by a larger discovery limit:
+
+| Component                                                | Default   | Effect of `scan.limits.maxFileSizeBytes`                                                        |
+| -------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| Repository discovery (Phase 3)                           | `1 MiB`   | Applied directly (`1`–`10 MiB`).                                                                |
+| Environment consistency (Phase 6)                        | `512 KiB` | Capped at `min(512 KiB, configured)`; smaller values tighten it, larger values do not raise it. |
+| Documentation consistency (Phase 7 via cross-validation) | `512 KiB` | Capped at `min(512 KiB, configured)`; smaller values tighten it, larger values do not raise it. |
+| Ecosystem metadata parsers (Phase 5)                     | `512 KiB` | Retain their built-in `512 KiB` default unless explicitly overridden via parser options.        |
+
+Explicit programmatic `overrides` passed to `buildDiscoveryOptionsFromConfig`, `buildEnvironmentOptionsFromConfig`, or `buildConfigurationCrossValidationOptionsFromConfig` take precedence over values derived from `initscope.config.json`.
 
 ## Security & Privacy Guarantees
 

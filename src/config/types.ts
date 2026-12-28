@@ -11,6 +11,11 @@ export type FailureThreshold = (typeof FAILURE_THRESHOLDS)[number];
 
 export interface ConfigurableDiscoveryLimits {
   readonly maxFiles: number;
+  /**
+   * Maximum file size for Phase 3 repository discovery (1 B–10 MiB, default 1 MiB).
+   * Downstream analyzers (Phase 5 parsers, Phase 6 environment, Phase 7 documentation)
+   * keep their own stricter 512 KiB safety ceiling when configured limits are larger.
+   */
   readonly maxFileSizeBytes: number;
   readonly maxDepth: number;
   readonly maxDurationMs: number;
