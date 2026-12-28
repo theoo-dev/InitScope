@@ -102,3 +102,9 @@ Findings sharing the same `ruleId` remain **distinct** when they differ in `file
   - `failOn: "warning"`: exits `1` when `report.summary.errors + report.summary.warnings > 0`.
   - `pass` findings with `severity: "error"` and `not_checked` findings with `severity: "warning"` do not fail a scan.
 - Explicit `--output <path>` exports require `--format json`, resolve relative to the CLI working directory, use exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuse to overwrite existing files, and make a best-effort attempt to remove partially written files on write failure (preserving the original write error and reporting `partialFileMayRemain: true` when cleanup fails).
+
+## Local Scan History Persistence (Phase 11)
+
+- Local scan history persists **existing canonical `ScanReport` JSON files verbatim** via `serializeScanReport` and validates loaded entries via `validateScanReport`.
+- No separate history report schema is introduced, and `schemas/report.schema.json`, `REPORT_SCHEMA_VERSION` (`"1.0"`), and `RULE_SET_VERSION` (`"0.1.0"`) remain unchanged.
+- Record identifiers live in the filename (`<YYYYMMDDTHHMMSSmmmZ>_<uuid>.json`), never inside the `ScanReport` envelope.

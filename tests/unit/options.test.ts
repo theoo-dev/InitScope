@@ -4,6 +4,7 @@ import {
   ALLOWED_FAIL_ON,
   ALLOWED_FORMATS,
   ALLOWED_PROFILES,
+  validateHistoryOptions,
   validateScanOptions,
 } from '../../src/cli/options.js';
 
@@ -29,6 +30,7 @@ describe('validateScanOptions', () => {
       profile: 'auto',
       format: 'terminal',
       noConfig: false,
+      noHistory: false,
       failOn: 'error',
     });
   });
@@ -79,6 +81,7 @@ describe('validateScanOptions', () => {
       format: 'terminal',
       configPath: 'config/initscope.config.json',
       noConfig: false,
+      noHistory: false,
       failOn: 'error',
     });
   });
@@ -88,8 +91,13 @@ describe('validateScanOptions', () => {
       profile: 'auto',
       format: 'terminal',
       noConfig: true,
+      noHistory: false,
       failOn: 'error',
     });
+  });
+
+  it('accepts --no-history flag', () => {
+    expect(validateScanOptions({ hasNoHistoryFlag: true }).noHistory).toBe(true);
   });
 
   it('rejects combining --config and --no-config', () => {
@@ -116,6 +124,7 @@ describe('validateScanOptions', () => {
       format: 'json',
       outputPath: 'reports/out.json',
       noConfig: false,
+      noHistory: false,
       failOn: 'error',
     });
 
@@ -131,4 +140,21 @@ describe('validateScanOptions', () => {
       );
     }
   });
+});
+
+describe('validateHistoryOptions', () => {
+  it('defaults limit to 20 and accepts integers from 1 through 100', () => {
+    expect(validateHistoryOptions({})).toEqual({ limit: 20 });
+    expect(validateHistoryOptions({ limit: '1' })).toEqual({ limit: 1 });
+    expect(validateHistoryOptions({ limit: '100' })).toEqual({ limit: 100 });
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', '101', '', '   ', ' 5 ', '05'])(
+    'rejects invalid --limit value %j with INVALID_ARGUMENT',
+    (badLimit) => {
+      expect(() => validateHistoryOptions({ limit: badLimit })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+      );
+    },
+  );
 });

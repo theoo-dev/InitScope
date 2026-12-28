@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { defaultHistoryFs, type HistoryFsAdapter } from '../../src/core/history/index.js';
 import type { ReportOutputFsAdapter } from '../../src/core/reports/index.js';
 import { EXIT_CODES } from '../../src/cli/errors.js';
 import type { CliHandlers, ScanRequest } from '../../src/cli/handlers.js';
@@ -31,6 +32,12 @@ async function invokeCli(
     handlers?: CliHandlers;
     fsAccess?: PathAccessAdapter;
     reportOutputFs?: ReportOutputFsAdapter;
+    historyDir?: string;
+    historyFs?: HistoryFsAdapter;
+    historyIdFactory?: () => string;
+    now?: () => string;
+    isTTY?: boolean;
+    env?: Readonly<Record<string, string | undefined>>;
   } = {},
 ): Promise<CapturedRun> {
   let stdout = '';
@@ -41,6 +48,12 @@ async function invokeCli(
     handlers: options.handlers,
     fsAccess: options.fsAccess,
     reportOutputFs: options.reportOutputFs,
+    historyDir: options.historyDir,
+    historyFs: options.historyFs,
+    historyIdFactory: options.historyIdFactory,
+    now: options.now,
+    isTTY: options.isTTY,
+    env: options.env,
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -54,13 +67,16 @@ async function invokeCli(
 
 describe('InitScope CLI shell', () => {
   let tempRoot: string;
+  let historyRoot: string;
 
   beforeEach(async () => {
     tempRoot = await mkdtemp(path.join(tmpdir(), 'initscope-cli-test-'));
+    historyRoot = await mkdtemp(path.join(tmpdir(), 'initscope-cli-history-'));
   });
 
   afterEach(async () => {
     await rm(tempRoot, { recursive: true, force: true });
+    await rm(historyRoot, { recursive: true, force: true });
   });
 
   describe('help and version', () => {
@@ -267,6 +283,7 @@ describe('InitScope CLI shell', () => {
           outputPath: '-report.json',
           configPath: './-initscope.config.json',
           noConfig: false,
+          noHistory: false,
           failOn: 'warning',
         },
       });
@@ -311,7 +328,7 @@ describe('InitScope CLI shell', () => {
 
   describe('scan path and option validation', () => {
     it('defaults scan path to cwd and emits a terminal readiness report (exit 0) for an empty repo', async () => {
-      const result = await invokeCli(['scan'], { cwd: tempRoot });
+      const result = await invokeCli(['scan'], { cwd: tempRoot, historyDir: historyRoot });
 
       expect(result.exitCode).toBe(EXIT_CODES.SUCCESS);
       expect(result.stdout).toContain('InitScope v');
@@ -384,6 +401,7 @@ describe('InitScope CLI shell', () => {
           format: 'json',
           configPath: 'custom/initscope.config.json',
           noConfig: false,
+          noHistory: false,
           failOn: 'warning',
         },
       });
@@ -469,7 +487,7 @@ describe('InitScope CLI shell', () => {
       await writeFile(sentinel, 'untouched', 'utf8');
       const before = await stat(sentinel);
 
-      await invokeCli(['scan', tempRoot]);
+      await invokeCli(['scan', tempRoot], { historyDir: historyRoot });
 
       expect(await readFile(sentinel, 'utf8')).toBe('untouched');
       expect((await stat(sentinel)).mtimeMs).toBe(before.mtimeMs);
@@ -501,7 +519,9 @@ describe('InitScope CLI shell', () => {
       expect(badAuto.exitCode).toBe(EXIT_CODES.ERROR);
       expect(badAuto.stderr).toContain('Error [INVALID_CONFIG]:');
 
-      const bypassed = await invokeCli(['scan', tempRoot, '--no-config']);
+      const bypassed = await invokeCli(['scan', tempRoot, '--no-config'], {
+        historyDir: historyRoot,
+      });
       expect(bypassed.exitCode).toBe(EXIT_CODES.SUCCESS);
       expect(bypassed.stdout).toContain('InitScope v');
       expect(bypassed.stderr).toBe('');
@@ -531,7 +551,9 @@ describe('InitScope CLI shell', () => {
       await writeFile(path.join(repoDir, 'README.md'), '```bash\nnpm run missing\n```\n', 'utf8');
 
       // Default error threshold -> warning findings exit 0
-      const jsonWarnOk = await invokeCli(['scan', repoDir, '--format', 'json']);
+      const jsonWarnOk = await invokeCli(['scan', repoDir, '--format', 'json'], {
+        historyDir: historyRoot,
+      });
       expect(jsonWarnOk.exitCode).toBe(EXIT_CODES.SUCCESS);
       expect(jsonWarnOk.stderr).toBe('');
       const parsed = JSON.parse(jsonWarnOk.stdout) as {
@@ -549,14 +571,10 @@ describe('InitScope CLI shell', () => {
       expect(jsonWarnOk.stdout).not.toContain(canonicalRepoDir);
 
       // --fail-on warning -> exits 1
-      const warnFail = await invokeCli([
-        'scan',
-        repoDir,
-        '--format',
-        'json',
-        '--fail-on',
-        'warning',
-      ]);
+      const warnFail = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--fail-on', 'warning'],
+        { historyDir: historyRoot },
+      );
       expect(warnFail.exitCode).toBe(EXIT_CODES.THRESHOLD_EXCEEDED);
       expect(warnFail.stderr).toBe('');
 
@@ -566,18 +584,23 @@ describe('InitScope CLI shell', () => {
         JSON.stringify({ version: 1, failurePolicy: { failOn: 'warning' } }),
         'utf8',
       );
-      expect((await invokeCli(['scan', repoDir, '--format', 'json'])).exitCode).toBe(
-        EXIT_CODES.THRESHOLD_EXCEEDED,
-      );
       expect(
-        (await invokeCli(['scan', repoDir, '--format', 'json', '--fail-on', 'error'])).exitCode,
+        (await invokeCli(['scan', repoDir, '--format', 'json'], { historyDir: historyRoot }))
+          .exitCode,
+      ).toBe(EXIT_CODES.THRESHOLD_EXCEEDED);
+      expect(
+        (
+          await invokeCli(['scan', repoDir, '--format', 'json', '--fail-on', 'error'], {
+            historyDir: historyRoot,
+          })
+        ).exitCode,
       ).toBe(EXIT_CODES.SUCCESS);
 
       // --output writes canonical JSON file without printing JSON to stdout and refuses overwrite
       const outputFile = path.join(outDir, 'report.json');
       const fileExport = await invokeCli(
         ['scan', repoDir, '--format', 'json', '--output', 'out/report.json', '--fail-on', 'error'],
-        { cwd: tempRoot },
+        { cwd: tempRoot, historyDir: historyRoot },
       );
       expect(fileExport.exitCode).toBe(EXIT_CODES.SUCCESS);
       expect(fileExport.stdout).toBe('');
@@ -588,7 +611,7 @@ describe('InitScope CLI shell', () => {
 
       const overwriteAttempt = await invokeCli(
         ['scan', repoDir, '--format', 'json', '--output', 'out/report.json'],
-        { cwd: tempRoot },
+        { cwd: tempRoot, historyDir: historyRoot },
       );
       expect(overwriteAttempt.exitCode).toBe(EXIT_CODES.ERROR);
       expect(overwriteAttempt.stderr).toContain('Error [OUTPUT_ALREADY_EXISTS]:');
@@ -596,6 +619,7 @@ describe('InitScope CLI shell', () => {
       // --output without --format json rejected
       const badCombo = await invokeCli(['scan', repoDir, '--output', 'out/other.json'], {
         cwd: tempRoot,
+        historyDir: historyRoot,
       });
       expect(badCombo.exitCode).toBe(EXIT_CODES.ERROR);
       expect(badCombo.stderr).toContain('Error [INVALID_ARGUMENT]:');
@@ -603,7 +627,7 @@ describe('InitScope CLI shell', () => {
       // Invalid output parent directory rejected
       const badDir = await invokeCli(
         ['scan', repoDir, '--format', 'json', '--output', 'nope/report.json'],
-        { cwd: tempRoot },
+        { cwd: tempRoot, historyDir: historyRoot },
       );
       expect(badDir.exitCode).toBe(EXIT_CODES.ERROR);
       expect(badDir.stderr).toContain('Error [INVALID_OUTPUT_PATH]:');
@@ -628,7 +652,7 @@ describe('InitScope CLI shell', () => {
       };
       const partialFail = await invokeCli(
         ['scan', repoDir, '--format', 'json', '--output', 'partial.json'],
-        { cwd: tempRoot, reportOutputFs: failingOutputFs },
+        { cwd: tempRoot, reportOutputFs: failingOutputFs, historyDir: historyRoot },
       );
       expect(partialFail.exitCode).toBe(EXIT_CODES.ERROR);
       expect(partialFail.stderr).toContain('Error [OUTPUT_WRITE_FAILED]:');
@@ -654,17 +678,224 @@ describe('InitScope CLI shell', () => {
     });
   });
 
-  describe('not-yet-implemented commands and exit code contract', () => {
-    it.each([{ argv: ['profiles', 'list'] }, { argv: ['history'] }])(
-      'returns NOT_IMPLEMENTED and exit 2 for $argv',
-      async ({ argv }) => {
-        const result = await invokeCli(argv);
+  describe('local scan history (Phase 11)', () => {
+    it('shows a friendly empty-history message (exit 0) and never scans a repository', async () => {
+      let scanCalled = false;
+      const missingHistory = path.join(historyRoot, 'missing-v1');
+      const result = await invokeCli(['history'], {
+        historyDir: missingHistory,
+        fsAccess: {
+          stat: async () => {
+            scanCalled = true;
+            throw new Error('history must never inspect repository paths');
+          },
+          access: async () => {
+            scanCalled = true;
+          },
+        },
+      });
 
+      expect(result.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(result.stdout).toContain('No local scan history found.');
+      expect(result.stdout).not.toContain(missingHistory);
+      expect(result.stderr).toBe('');
+      expect(scanCalled).toBe(false);
+    });
+
+    it('records completed scans (exit 0, exit 1, and even when --output fails), skips pre-report failures, and supports --no-history', async () => {
+      const repoDir = path.join(tempRoot, 'hist-repo');
+      const isolatedHistory = path.join(historyRoot, 'v1');
+      await mkdir(repoDir);
+      await writeFile(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'hist-repo', scripts: { test: 'vitest' } }),
+        'utf8',
+      );
+      await writeFile(path.join(repoDir, 'README.md'), '```bash\nnpm run missing\n```\n', 'utf8');
+
+      // --no-history must not create the history directory
+      const skippedScan = await invokeCli(['scan', repoDir, '--no-history'], {
+        historyDir: isolatedHistory,
+      });
+      expect(skippedScan.exitCode).toBe(EXIT_CODES.SUCCESS);
+      await expect(stat(isolatedHistory)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Pre-report failure (missing path) must not record history
+      const failedScan = await invokeCli(['scan', path.join(tempRoot, 'nope')], {
+        historyDir: isolatedHistory,
+      });
+      expect(failedScan.exitCode).toBe(EXIT_CODES.ERROR);
+      await expect(stat(isolatedHistory)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Completed scan exit 0 is saved
+      const scanOk = await invokeCli(['scan', repoDir], {
+        historyDir: isolatedHistory,
+        now: () => '2026-12-28T10:00:00.000Z',
+        historyIdFactory: () => 'scan-ok-01',
+      });
+      expect(scanOk.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(scanOk.stderr).toBe('');
+
+      // Completed scan exit 1 (--fail-on warning) is also saved
+      const scanWarn = await invokeCli(['scan', repoDir, '--fail-on', 'warning'], {
+        historyDir: isolatedHistory,
+        now: () => '2026-12-28T11:00:00.000Z',
+        historyIdFactory: () => 'scan-warn-02',
+      });
+      expect(scanWarn.exitCode).toBe(EXIT_CODES.THRESHOLD_EXCEEDED);
+      expect(scanWarn.stderr).toBe('');
+
+      // Completed scan whose --output fails still records history
+      const badExport = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'missing-parent/out.json'],
+        {
+          cwd: tempRoot,
+          historyDir: isolatedHistory,
+          now: () => '2026-12-28T12:00:00.000Z',
+          historyIdFactory: () => 'scan-outfail-03',
+        },
+      );
+      expect(badExport.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(badExport.stderr).toContain('Error [INVALID_OUTPUT_PATH]:');
+
+      const files = await readdir(isolatedHistory);
+      expect(files).toHaveLength(3);
+
+      // Listing orders newest-first and honors --limit
+      const listedAll = await invokeCli(['history'], { historyDir: isolatedHistory });
+      expect(listedAll.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(listedAll.stdout).toContain('showing 3 of 3');
+      expect(listedAll.stdout).not.toContain(isolatedHistory);
+      expect(listedAll.stdout).not.toContain(repoDir);
+      expect(listedAll.stdout.indexOf('2026-12-28T12:00:00.000Z')).toBeLessThan(
+        listedAll.stdout.indexOf('2026-12-28T11:00:00.000Z'),
+      );
+
+      const listedLimited = await invokeCli(['history', '--limit', '1'], {
+        historyDir: isolatedHistory,
+      });
+      expect(listedLimited.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(listedLimited.stdout).toContain('showing 1 of 3');
+
+      // Ensure history files were never written inside the target repository
+      expect((await readdir(repoDir)).sort()).toEqual(['README.md', 'package.json']);
+    });
+
+    it('rejects invalid --limit values and option-like tokens with exit 2', async () => {
+      for (const argv of [
+        ['history', '--limit', '0'],
+        ['history', '--limit', '-5'],
+        ['history', '--limit', '1.5'],
+        ['history', '--limit', 'abc'],
+        ['history', '--limit', '101'],
+        ['history', '--limit', '--bogus'],
+        ['history', '--limit', '--help'],
+        ['history', '--limit', '-x'],
+        ['history', '--limit', '--'],
+      ]) {
+        const result = await invokeCli(argv, { historyDir: historyRoot });
         expect(result.exitCode).toBe(EXIT_CODES.ERROR);
-        expect(result.stderr).toContain('Error [NOT_IMPLEMENTED]:');
-        expect(result.stdout).toBe('');
-      },
-    );
+        expect(result.stderr).toContain('Error [INVALID_ARGUMENT]:');
+      }
+    });
+
+    it('warns on corrupt records while showing valid ones, and exits 2 on inaccessible storage', async () => {
+      const isolatedHistory = path.join(historyRoot, 'mixed-v1');
+      await mkdir(isolatedHistory, { recursive: true });
+      await invokeCli(['scan', tempRoot], {
+        historyDir: isolatedHistory,
+        historyIdFactory: () => 'valid-001',
+      });
+      await writeFile(
+        path.join(isolatedHistory, '20261228T130000000Z_corrupt-001.json'),
+        '{ not valid json',
+        'utf8',
+      );
+
+      const listed = await invokeCli(['history'], { historyDir: isolatedHistory });
+      expect(listed.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(listed.stdout).toContain('valid-00');
+      expect(listed.stderr).toContain('Warning: Skipped 1 corrupted or unreadable history record.');
+      expect(listed.stderr).not.toContain(isolatedHistory);
+
+      const deniedFs: HistoryFsAdapter = {
+        ...defaultHistoryFs,
+        lstat: async () => {
+          throw Object.assign(new Error(`EACCES ${isolatedHistory}`), { code: 'EACCES' });
+        },
+      };
+      const inaccessible = await invokeCli(['history'], {
+        historyDir: isolatedHistory,
+        historyFs: deniedFs,
+      });
+      expect(inaccessible.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(inaccessible.stderr).toContain('Error [HISTORY_READ_FAILED]:');
+      expect(inaccessible.stderr).not.toContain(isolatedHistory);
+    });
+
+    it('preserves scan exit code and valid JSON stdout when history persistence fails or targets inside the repo', async () => {
+      const failWriteFs: HistoryFsAdapter = {
+        ...defaultHistoryFs,
+        mkdir: async () => {
+          throw Object.assign(new Error(`EACCES ${historyRoot}`), { code: 'EACCES' });
+        },
+      };
+
+      const scanWithHistoryFail = await invokeCli(['scan', tempRoot, '--format', 'json'], {
+        historyDir: historyRoot,
+        historyFs: failWriteFs,
+      });
+      expect(scanWithHistoryFail.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(scanWithHistoryFail.stderr).toContain('Warning:');
+      expect(scanWithHistoryFail.stderr).not.toContain(historyRoot);
+      expect(() => JSON.parse(scanWithHistoryFail.stdout)).not.toThrow();
+
+      // Forced inside-repo history directory warns on stderr and writes nothing inside repo
+      const insideRepoHistory = path.join(tempRoot, '.inside-history');
+      const scanInside = await invokeCli(['scan', tempRoot, '--format', 'json'], {
+        historyDir: insideRepoHistory,
+      });
+      expect(scanInside.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(scanInside.stderr.toLowerCase()).toContain('inside the scanned repository');
+      expect(() => JSON.parse(scanInside.stdout)).not.toThrow();
+      await expect(stat(insideRepoHistory)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('respects NO_COLOR and TERM=dumb for history command output', async () => {
+      const isolatedHistory = path.join(historyRoot, 'color-v1');
+      await invokeCli(['scan', tempRoot], { historyDir: isolatedHistory });
+
+      const ttyColored = await invokeCli(['history'], {
+        historyDir: isolatedHistory,
+        isTTY: true,
+        env: {},
+      });
+      expect(ttyColored.stdout).toContain('\u001b[');
+
+      const noColor = await invokeCli(['history'], {
+        historyDir: isolatedHistory,
+        isTTY: true,
+        env: { NO_COLOR: '1' },
+      });
+      expect(noColor.stdout).not.toContain('\u001b[');
+
+      const dumbTerm = await invokeCli(['history'], {
+        historyDir: isolatedHistory,
+        isTTY: true,
+        env: { TERM: 'dumb' },
+      });
+      expect(dumbTerm.stdout).not.toContain('\u001b[');
+    });
+  });
+
+  describe('not-yet-implemented commands and exit code contract', () => {
+    it('returns NOT_IMPLEMENTED and exit 2 for profiles list', async () => {
+      const result = await invokeCli(['profiles', 'list']);
+
+      expect(result.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(result.stderr).toContain('Error [NOT_IMPLEMENTED]:');
+      expect(result.stdout).toBe('');
+    });
 
     it.each([EXIT_CODES.SUCCESS, EXIT_CODES.THRESHOLD_EXCEEDED, EXIT_CODES.ERROR])(
       'preserves handler exit code %d',
@@ -714,7 +945,14 @@ describe('InitScope CLI shell', () => {
       const helpRun = await execFileAsync(process.execPath, [binPath, '--help']);
       expect(helpRun.stdout).toContain('initscope');
 
-      const scanRun = await execFileAsync(process.execPath, [binPath, 'scan', tempRoot]);
+      const scanRun = await execFileAsync(process.execPath, [binPath, 'scan', tempRoot], {
+        env: {
+          ...process.env,
+          LOCALAPPDATA: historyRoot,
+          APPDATA: historyRoot,
+          XDG_STATE_HOME: historyRoot,
+        },
+      });
       expect(scanRun.stdout).toContain('InitScope v');
       expect(scanRun.stdout).toContain('Summary');
 

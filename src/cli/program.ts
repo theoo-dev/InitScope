@@ -1,6 +1,11 @@
 import { Command, CommanderError } from 'commander';
 
 import type { DiscoveryFsAdapter } from '../core/discovery/index.js';
+import {
+  MAX_HISTORY_LIMIT,
+  MIN_HISTORY_LIMIT,
+  type HistoryFsAdapter,
+} from '../core/history/index.js';
 import type { ReportOutputFsAdapter } from '../core/reports/index.js';
 import {
   CliError,
@@ -14,6 +19,7 @@ import {
   ALLOWED_FAIL_ON,
   ALLOWED_FORMATS,
   ALLOWED_PROFILES,
+  validateHistoryOptions,
   validateScanOptions,
 } from './options.js';
 import { validateTargetDirectory, type PathAccessAdapter } from './path-validator.js';
@@ -25,6 +31,9 @@ export interface CliRuntimeDeps {
   readonly fsAccess?: PathAccessAdapter;
   readonly fs?: DiscoveryFsAdapter;
   readonly reportOutputFs?: ReportOutputFsAdapter;
+  readonly historyDir?: string;
+  readonly historyFs?: HistoryFsAdapter;
+  readonly historyIdFactory?: () => string;
   readonly version?: string;
   readonly isTTY?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -52,6 +61,19 @@ const SCAN_VALUE_OPTIONS: ReadonlyMap<string, string> = new Map([
 const RECOGNIZED_SCAN_OPTIONS: ReadonlySet<string> = new Set([
   ...SCAN_VALUE_OPTIONS.keys(),
   '--no-config',
+  '--no-history',
+  '-h',
+  '--help',
+  '-V',
+  '--version',
+]);
+
+const HISTORY_VALUE_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['--limit', `an integer between ${MIN_HISTORY_LIMIT} and ${MAX_HISTORY_LIMIT}`],
+]);
+
+const RECOGNIZED_HISTORY_OPTIONS: ReadonlySet<string> = new Set([
+  ...HISTORY_VALUE_OPTIONS.keys(),
   '-h',
   '--help',
   '-V',
@@ -61,11 +83,16 @@ const RECOGNIZED_SCAN_OPTIONS: ReadonlySet<string> = new Set([
 const SHORT_OPTION_LIKE_PATTERN = /^-[A-Za-z][A-Za-z0-9-]*(?:=.*)?$/;
 
 function isOptionLikeToken(token: string): boolean {
-  return token === '--' || token.startsWith('--') || SHORT_OPTION_LIKE_PATTERN.test(token);
+  return token.startsWith('--') || SHORT_OPTION_LIKE_PATTERN.test(token);
 }
 
-function validateScanOptionArguments(argv: readonly string[]): void {
-  if (argv[0] !== 'scan') {
+function validateOptionValueTokens(
+  argv: readonly string[],
+  commandName: string,
+  valueOptions: ReadonlyMap<string, string>,
+  recognizedOptions: ReadonlySet<string>,
+): void {
+  if (argv[0] !== commandName) {
     return;
   }
 
@@ -75,7 +102,7 @@ function validateScanOptionArguments(argv: readonly string[]): void {
       break;
     }
 
-    const expectedValue = SCAN_VALUE_OPTIONS.get(token);
+    const expectedValue = valueOptions.get(token);
     if (expectedValue === undefined) {
       continue;
     }
@@ -84,21 +111,13 @@ function validateScanOptionArguments(argv: readonly string[]): void {
     if (next !== undefined) {
       const equalsIndex = next.indexOf('=');
       const nextOptionName = equalsIndex === -1 ? next : next.slice(0, equalsIndex);
-      if (RECOGNIZED_SCAN_OPTIONS.has(nextOptionName)) {
+      if (recognizedOptions.has(nextOptionName) || isOptionLikeToken(next)) {
+        const label = recognizedOptions.has(nextOptionName) ? 'option' : 'option-like token';
         throw new CliError(
           'INVALID_ARGUMENT',
-          `Option "${token}" requires ${expectedValue}, but received option "${next}" instead.`,
+          `Option "${token}" requires ${expectedValue}, but received ${label} "${next}" instead.`,
           {
-            hint: 'Run "initscope scan --help" for usage information.',
-          },
-        );
-      }
-      if (isOptionLikeToken(next)) {
-        throw new CliError(
-          'INVALID_ARGUMENT',
-          `Option "${token}" requires ${expectedValue}, but received option-like token "${next}" instead.`,
-          {
-            hint: 'Run "initscope scan --help" for usage information.',
+            hint: `Run "initscope ${commandName} --help" for usage information.`,
           },
         );
       }
@@ -194,8 +213,9 @@ export interface CliProgramContext {
   readonly getExitCode: () => ExitCode;
 }
 
-export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): CliProgramContext {
+export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
   const stdout = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk));
+  const stderr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk));
   const handlers = deps.handlers ?? defaultCliHandlers;
   const version = deps.version ?? readPackageVersion();
 
@@ -224,11 +244,13 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
       '--no-config',
       'disable automatic initscope.config.json discovery (cannot be combined with --config)',
     )
+    .option('--no-history', 'disable automatic local scan history recording for this scan')
     .option('--fail-on <threshold>', `failure threshold (${ALLOWED_FAIL_ON.join(', ')})`, 'error');
 
   let explicitConfigPath: string | undefined;
   let explicitOutputPath: string | undefined;
   let hasNoConfigFlag = false;
+  let hasNoHistoryFlag = false;
   let hasExplicitProfile = false;
   let hasExplicitFailOn = false;
 
@@ -240,6 +262,9 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
   });
   scanCommand.on('option:no-config', () => {
     hasNoConfigFlag = true;
+  });
+  scanCommand.on('option:no-history', () => {
+    hasNoHistoryFlag = true;
   });
   scanCommand.on('option:profile', () => {
     hasExplicitProfile = true;
@@ -255,6 +280,7 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
       outputPath: explicitOutputPath,
       explicitConfigPath,
       hasNoConfigFlag,
+      hasNoHistoryFlag,
       failOn: rawOpts.failOn,
     });
 
@@ -275,12 +301,16 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
         cwd: deps.cwd,
         version,
         stdout,
+        stderr,
         isTTY: deps.isTTY,
         env: deps.env,
         terminalWidth: deps.terminalWidth,
         now: deps.now,
         fs: deps.fs,
         reportOutputFs: deps.reportOutputFs,
+        historyDir: deps.historyDir,
+        historyFs: deps.historyFs,
+        historyIdFactory: deps.historyIdFactory,
       },
     );
   });
@@ -306,10 +336,32 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
   // History command
   const historyCommand = program
     .command('history')
-    .description('List recent local repository scans (not yet implemented)')
-    .action(async () => {
-      commandExitCode = await handlers.listHistory();
-    });
+    .description('List recent local repository scans')
+    .option(
+      '--limit <count>',
+      `maximum number of scans to display (${MIN_HISTORY_LIMIT}-${MAX_HISTORY_LIMIT})`,
+    );
+
+  let explicitHistoryLimit: string | undefined;
+  historyCommand.on('option:limit', (value: string) => {
+    explicitHistoryLimit = value;
+  });
+
+  historyCommand.action(async () => {
+    const options = validateHistoryOptions({ limit: explicitHistoryLimit });
+    commandExitCode = await handlers.listHistory(
+      { options },
+      {
+        stdout,
+        stderr,
+        isTTY: deps.isTTY,
+        env: deps.env,
+        terminalWidth: deps.terminalWidth,
+        historyDir: deps.historyDir,
+        historyFs: deps.historyFs,
+      },
+    );
+  });
 
   configureCommandIO(historyCommand, stdout);
 
@@ -355,12 +407,16 @@ export async function runCli(
       fsAccess: deps.fsAccess,
       fs: deps.fs,
       reportOutputFs: deps.reportOutputFs,
+      historyDir: deps.historyDir,
+      historyFs: deps.historyFs,
+      historyIdFactory: deps.historyIdFactory,
       version: deps.version,
       isTTY: deps.isTTY,
       env: deps.env,
       terminalWidth: deps.terminalWidth,
       now: deps.now,
       stdout,
+      stderr,
     });
 
     if (argv.length === 0) {
@@ -368,7 +424,8 @@ export async function runCli(
       return EXIT_CODES.SUCCESS;
     }
 
-    validateScanOptionArguments(argv);
+    validateOptionValueTokens(argv, 'scan', SCAN_VALUE_OPTIONS, RECOGNIZED_SCAN_OPTIONS);
+    validateOptionValueTokens(argv, 'history', HISTORY_VALUE_OPTIONS, RECOGNIZED_HISTORY_OPTIONS);
     await program.parseAsync([...argv], { from: 'user' });
     return getExitCode();
   } catch (error) {

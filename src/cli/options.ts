@@ -1,3 +1,8 @@
+import {
+  DEFAULT_HISTORY_LIMIT,
+  MAX_HISTORY_LIMIT,
+  MIN_HISTORY_LIMIT,
+} from '../core/history/index.js';
 import { CliError } from './errors.js';
 
 export const ALLOWED_PROFILES = [
@@ -24,6 +29,7 @@ export interface RawScanOptions {
   readonly outputPath?: string;
   readonly explicitConfigPath?: string;
   readonly hasNoConfigFlag?: boolean;
+  readonly hasNoHistoryFlag?: boolean;
   readonly failOn?: string;
 }
 
@@ -33,8 +39,19 @@ export interface ValidatedScanOptions {
   readonly outputPath?: string;
   readonly configPath?: string;
   readonly noConfig: boolean;
+  readonly noHistory: boolean;
   readonly failOn: FailOnOption;
 }
+
+export interface RawHistoryOptions {
+  readonly limit?: string;
+}
+
+export interface ValidatedHistoryOptions {
+  readonly limit: number;
+}
+
+const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
 
 function isAllowedValue<T extends string>(allowed: readonly T[], value: string): value is T {
   return allowed.some((entry) => entry === value);
@@ -118,6 +135,26 @@ export function validateScanOptions(raw: RawScanOptions): ValidatedScanOptions {
     ...(outputPath !== undefined ? { outputPath } : {}),
     ...(configPath !== undefined ? { configPath } : {}),
     noConfig: hasNoConfig,
+    noHistory: raw.hasNoHistoryFlag === true,
     failOn,
   };
+}
+
+export function validateHistoryOptions(raw: RawHistoryOptions): ValidatedHistoryOptions {
+  if (raw.limit === undefined) {
+    return { limit: DEFAULT_HISTORY_LIMIT };
+  }
+
+  const parsed = POSITIVE_INTEGER_PATTERN.test(raw.limit) ? Number(raw.limit) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < MIN_HISTORY_LIMIT || parsed > MAX_HISTORY_LIMIT) {
+    throw new CliError(
+      'INVALID_ARGUMENT',
+      `Invalid --limit value "${raw.limit}". Expected an integer between ${MIN_HISTORY_LIMIT} and ${MAX_HISTORY_LIMIT}.`,
+      {
+        hint: 'Run "initscope history --help" for usage information.',
+      },
+    );
+  }
+
+  return { limit: parsed };
 }
