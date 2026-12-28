@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { ReportOutputFsAdapter } from '../../src/core/reports/index.js';
 import { EXIT_CODES } from '../../src/cli/errors.js';
 import type { CliHandlers, ScanRequest } from '../../src/cli/handlers.js';
 import type { PathAccessAdapter } from '../../src/cli/path-validator.js';
@@ -29,6 +30,7 @@ async function invokeCli(
     cwd?: string;
     handlers?: CliHandlers;
     fsAccess?: PathAccessAdapter;
+    reportOutputFs?: ReportOutputFsAdapter;
   } = {},
 ): Promise<CapturedRun> {
   let stdout = '';
@@ -38,6 +40,7 @@ async function invokeCli(
     cwd: options.cwd,
     handlers: options.handlers,
     fsAccess: options.fsAccess,
+    reportOutputFs: options.reportOutputFs,
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -183,6 +186,11 @@ describe('InitScope CLI shell', () => {
         valueHint: 'format',
       },
       { argv: ['scan', '--fail-on', '--no-config'], option: '--fail-on', valueHint: 'threshold' },
+      {
+        argv: ['scan', '--output', '--format', 'json'],
+        option: '--output',
+        valueHint: 'path',
+      },
     ])(
       'rejects recognized option consumed as value for $option ($argv)',
       async ({ argv, option, valueHint }) => {
@@ -194,6 +202,101 @@ describe('InitScope CLI shell', () => {
         expect(result.stderr.toLowerCase()).toContain(valueHint);
       },
     );
+
+    it.each([
+      { argv: ['scan', '--output', '--bogus'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--profile', '--bogus'], option: '--profile', valueHint: 'profile' },
+      { argv: ['scan', '--format', '--bogus'], option: '--format', valueHint: 'format' },
+      { argv: ['scan', '--config', '--bogus'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--fail-on', '--bogus'], option: '--fail-on', valueHint: 'threshold' },
+      { argv: ['scan', '--output', '--unknown=1'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--config', '--unknown=1'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--output', '-x'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--profile', '-x'], option: '--profile', valueHint: 'profile' },
+      { argv: ['scan', '--format', '-q=1'], option: '--format', valueHint: 'format' },
+      { argv: ['scan', '--config', '-z'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--fail-on', '-w'], option: '--fail-on', valueHint: 'threshold' },
+      { argv: ['scan', '--output', '--'], option: '--output', valueHint: 'path' },
+      {
+        argv: ['scan', '--format=json', '--output', '--bogus'],
+        option: '--output',
+        valueHint: 'path',
+      },
+    ])(
+      'rejects unrecognized option-like token consumed as value for $option ($argv)',
+      async ({ argv, option, valueHint }) => {
+        const result = await invokeCli(argv, { cwd: tempRoot });
+
+        expect(result.exitCode).toBe(EXIT_CODES.ERROR);
+        expect(result.stderr).toContain('Error [INVALID_ARGUMENT]:');
+        expect(result.stderr).toContain(option);
+        expect(result.stderr.toLowerCase()).toContain(valueHint);
+      },
+    );
+
+    it('preserves --option=value syntax, explicit relative hyphen paths, and positional paths after --', async () => {
+      const captured: ScanRequest[] = [];
+      const handlers: CliHandlers = {
+        scan: async (request) => {
+          captured.push(request);
+          return EXIT_CODES.SUCCESS;
+        },
+        listProfiles: async () => EXIT_CODES.SUCCESS,
+        listHistory: async () => EXIT_CODES.SUCCESS,
+        initConfig: async () => EXIT_CODES.SUCCESS,
+      };
+
+      const equalsResult = await invokeCli(
+        [
+          'scan',
+          tempRoot,
+          '--profile=node',
+          '--format=json',
+          '--output=-report.json',
+          '--config=./-initscope.config.json',
+          '--fail-on=warning',
+        ],
+        { handlers },
+      );
+      expect(equalsResult.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[0]).toEqual({
+        targetPath: path.resolve(tempRoot),
+        options: {
+          profile: 'node',
+          format: 'json',
+          outputPath: '-report.json',
+          configPath: './-initscope.config.json',
+          noConfig: false,
+          failOn: 'warning',
+        },
+      });
+
+      const relHyphenResult = await invokeCli(
+        [
+          'scan',
+          tempRoot,
+          '--format',
+          'json',
+          '--output',
+          './-report.json',
+          '--config',
+          './-initscope.config.json',
+        ],
+        { handlers },
+      );
+      expect(relHyphenResult.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[1]?.options.outputPath).toBe('./-report.json');
+      expect(captured[1]?.options.configPath).toBe('./-initscope.config.json');
+
+      const dashDashDir = path.join(tempRoot, '-repo');
+      await mkdir(dashDashDir);
+      const afterTerminator = await invokeCli(['scan', '--', '-repo'], {
+        cwd: tempRoot,
+        handlers,
+      });
+      expect(afterTerminator.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[2]?.targetPath).toBe(path.resolve(dashDashDir));
+    });
 
     it.each([['profiles'], ['config']])(
       'rejects parent command %s without subcommand with INVALID_ARGUMENT and exit 2',
@@ -504,6 +607,32 @@ describe('InitScope CLI shell', () => {
       );
       expect(badDir.exitCode).toBe(EXIT_CODES.ERROR);
       expect(badDir.stderr).toContain('Error [INVALID_OUTPUT_PATH]:');
+
+      // Write failure paired with cleanup failure still exits 2 and warns partial file may remain
+      const failingOutputFs: ReportOutputFsAdapter = {
+        stat: async (targetPath) => {
+          if (path.resolve(targetPath) === path.resolve(tempRoot)) {
+            return { isDirectory: () => true };
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
+        openExclusive: async () => ({
+          writeFile: async () => {
+            throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+          },
+          close: async () => undefined,
+        }),
+        unlink: async () => {
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        },
+      };
+      const partialFail = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'partial.json'],
+        { cwd: tempRoot, reportOutputFs: failingOutputFs },
+      );
+      expect(partialFail.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(partialFail.stderr).toContain('Error [OUTPUT_WRITE_FAILED]:');
+      expect(partialFail.stderr.toLowerCase()).toContain('partial');
     });
 
     it('passes explicit CLI overrides separately from defaults to the scan handler', async () => {

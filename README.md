@@ -28,8 +28,8 @@ Exported from `src/core/scanner`, `src/core/reports`, `src/git`, and re-exported
 - **Single-source rendering:** Both terminal output (`renderTerminalReport`) and canonical JSON (`serializeScanReport`) render from the **same** validated `ScanReport` object without recalculating summary counters or re-evaluating rules.
 - **Terminal output (default):** Displays project/profile/version/timestamp metadata, summary counters, and grouped findings (`Errors`, `Warnings`, `Informational`, `Not Checked`, `Passed`, `Not Applicable`) wrapped cleanly for narrow widths (`>= 40` columns). ANSI colors are enabled only when stdout is an interactive TTY, `NO_COLOR` is unset/empty, and `TERM !== "dumb"`. Never prints absolute local repository paths.
 - **JSON output (`--format json`):** Emits only canonical JSON to stdout (no banners or progress text). No ANSI sequences are ever included in JSON.
-- **JSON file export (`--format json --output <path>`):** Resolves relative output paths against the CLI current working directory, writes exclusively (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuses to overwrite existing files (`OUTPUT_ALREADY_EXISTS`, exit `2`), cleans up partial files on write failure, and emits no JSON to stdout when exporting to a file. Requires `--format json`.
-- **Read-only Git metadata (`src/git`):** Best-effort optional `branch` and `commit` read directly from `.git/` using bounded read-only file access (loose refs + `packed-refs`, symlink `.git` skipped, zero subprocess/shell execution).
+- **JSON file export (`--format json --output <path>`):** Resolves relative output paths against the CLI current working directory, writes exclusively (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuses to overwrite existing files (`OUTPUT_ALREADY_EXISTS`, exit `2`), makes a best-effort attempt to remove partial files on write failure (preserving the original write error and explicitly warning if cleanup fails so a partial file may remain), and emits no JSON to stdout when exporting to a file. Requires `--format json`.
+- **Read-only Git metadata (`src/git`):** Best-effort optional `branch` and `commit` read directly from `.git/` using bounded read-only file access (loose refs + `packed-refs`, zero subprocess/shell execution). Symlinked `.git` entries and `.git` `gitdir:` pointer files (such as external Git worktrees or submodules) are intentionally skipped and never followed outside the repository root, leaving `branch` and `commit` omitted.
 - **Status-based failure threshold:** Uses the resolved `failurePolicy.failOn` (`CLI --fail-on > explicit --config > auto initscope.config.json > default "error"`). Evaluates finding **`status`**, never `severity` alone (`pass` with `severity: "error"` and `not_checked` with `severity: "warning"` never fail a scan).
 
 ## Repository Configuration (Phase 9)
@@ -386,6 +386,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
+- Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
 - Local scan history (Phase 11) and `profiles list` are not yet implemented.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.

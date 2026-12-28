@@ -56,8 +56,13 @@ function normalizeWidth(rawWidth: number | undefined): number {
   return Math.max(MIN_TERMINAL_WIDTH, Math.floor(rawWidth));
 }
 
-function wrapSegment(text: string, maxWidth: number): string[] {
-  const effectiveWidth = Math.max(1, maxWidth);
+function wrapSegment(
+  text: string,
+  firstLineWidth: number,
+  continuationWidth: number = firstLineWidth,
+): string[] {
+  const effectiveFirstWidth = Math.max(1, firstLineWidth);
+  const effectiveContinuationWidth = Math.max(1, continuationWidth);
   if (text.length === 0) {
     return [''];
   }
@@ -68,27 +73,34 @@ function wrapSegment(text: string, maxWidth: number): string[] {
     return [''];
   }
 
+  const activeLimit = () => (lines.length === 0 ? effectiveFirstWidth : effectiveContinuationWidth);
+
   let current = '';
   for (const word of words) {
-    if (word.length > effectiveWidth) {
+    const limit = activeLimit();
+    if (word.length > limit) {
       if (current.length > 0) {
         lines.push(current);
         current = '';
       }
-      for (let offset = 0; offset < word.length; offset += effectiveWidth) {
-        const chunk = word.slice(offset, offset + effectiveWidth);
-        if (chunk.length === effectiveWidth) {
-          lines.push(chunk);
-        } else {
-          current = chunk;
+
+      let offset = 0;
+      while (offset < word.length) {
+        const lineLimit = activeLimit();
+        const remaining = word.length - offset;
+        if (remaining <= lineLimit) {
+          current = word.slice(offset);
+          break;
         }
+        lines.push(word.slice(offset, offset + lineLimit));
+        offset += lineLimit;
       }
       continue;
     }
 
     if (current.length === 0) {
       current = word;
-    } else if (current.length + 1 + word.length <= effectiveWidth) {
+    } else if (current.length + 1 + word.length <= limit) {
       current = `${current} ${word}`;
     } else {
       lines.push(current);
@@ -112,8 +124,8 @@ function formatWrappedField(
 ): string[] {
   const prefixPlain = `${indent}${label}: `;
   const hangingIndent = ' '.repeat(indent.length + 2);
-  const firstLineAvail = Math.max(10, width - prefixPlain.length);
-  const continuationAvail = Math.max(10, width - hangingIndent.length);
+  const firstLineAvail = Math.max(1, width - prefixPlain.length);
+  const continuationAvail = Math.max(1, width - hangingIndent.length);
 
   const output: string[] = [];
   const paragraphs = value.split(/\r?\n/);
@@ -121,19 +133,21 @@ function formatWrappedField(
   for (let p = 0; p < paragraphs.length; p += 1) {
     const paragraph = paragraphs[p] ?? '';
     if (p === 0) {
-      const firstWrapped = wrapSegment(paragraph, firstLineAvail);
-      const firstLine = firstWrapped[0] ?? '';
-      output.push(`${indent}${colorizeLabel(`${label}:`)} ${firstLine}`);
-      for (let i = 1; i < firstWrapped.length; i += 1) {
-        const rewrapped = wrapSegment(firstWrapped[i] ?? '', continuationAvail);
-        for (const piece of rewrapped) {
-          output.push(`${hangingIndent}${piece}`);
-        }
+      const wrapped = wrapSegment(paragraph, firstLineAvail, continuationAvail);
+      const firstLine = wrapped[0] ?? '';
+      output.push(
+        firstLine.length > 0
+          ? `${indent}${colorizeLabel(`${label}:`)} ${firstLine}`
+          : `${indent}${colorizeLabel(`${label}:`)}`,
+      );
+      for (let i = 1; i < wrapped.length; i += 1) {
+        const piece = wrapped[i] ?? '';
+        output.push(piece.length > 0 ? `${hangingIndent}${piece}` : '');
       }
     } else {
       const wrapped = wrapSegment(paragraph, continuationAvail);
       for (const piece of wrapped) {
-        output.push(`${hangingIndent}${piece}`);
+        output.push(piece.length > 0 ? `${hangingIndent}${piece}` : '');
       }
     }
   }

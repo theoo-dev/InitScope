@@ -205,8 +205,7 @@ describe('renderTerminalReport', () => {
         .replaceAll('\u001b[32m', '')
         .replaceAll('\u001b[33m', '')
         .replaceAll('\u001b[36m', '')
-        .replaceAll('\u001b[90m', '')
-        .replaceAll('\u001b[1m\u001b[90m', '');
+        .replaceAll('\u001b[90m', '');
 
     const report = makeBaseReport([
       {
@@ -243,4 +242,76 @@ describe('renderTerminalReport', () => {
         .some((line) => stripAnsi(line) === 'No error or warning findings detected.'),
     ).toBe(true);
   });
+
+  it.each([40, 60, 80])(
+    'wraps long message, evidence, recommendation, paths, and multiline values at full continuation width (%d)',
+    (width) => {
+      const stripAnsi = (value: string) =>
+        value
+          .replaceAll('\u001b[0m', '')
+          .replaceAll('\u001b[1m', '')
+          .replaceAll('\u001b[2m', '')
+          .replaceAll('\u001b[31m', '')
+          .replaceAll('\u001b[32m', '')
+          .replaceAll('\u001b[33m', '')
+          .replaceAll('\u001b[36m', '')
+          .replaceAll('\u001b[90m', '');
+
+      const unbreakableWord = 'ABCDEFGHIJKLMNOPQRSTUVWXY'; // 25 chars: > firstLineAvail (20) at width 40, < continuationAvail (34)
+      const longMessage =
+        'First line text here with detail about configuration consistency across nested packages and environment files.\r\n\r\nSecond paragraph explains why every check remains read-only and deterministic across repeated runs.';
+      const longEvidence =
+        'files=apps/web/package.json,packages/shared/src/config/environment-loader.ts; declared=node@24.0.0; expected=node@26.0.0';
+      const longRecommendation = `Update value ${unbreakableWord} to align settings across every workspace package and rerun InitScope afterwards.`;
+
+      const report = makeBaseReport([
+        {
+          ruleId: 'CFG002',
+          category: 'configuration',
+          status: 'warning',
+          severity: 'warning',
+          title: 'Configuration mismatch across packages',
+          message: longMessage,
+          evidence: longEvidence,
+          file: 'packages/very-long-package-name/src/settings/runtime-config.ts',
+          line: 18,
+          recommendation: longRecommendation,
+          confidence: 'medium',
+        },
+      ]);
+
+      const plain = renderTerminalReport(report, { color: false, width });
+      const colored = renderTerminalReport(report, { color: true, width });
+
+      expect(colored).toContain('\u001b[');
+      expect(stripAnsi(colored)).toBe(plain);
+
+      const lines = plain.split('\n');
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(width);
+      }
+
+      if (width === 40) {
+        // Recommendation continuation line must keep the 25-char word intact and fill beyond firstLineAvail (20)
+        const recIndex = lines.findIndex((line) => line.startsWith('    Recommendation:'));
+        expect(recIndex).toBeGreaterThan(-1);
+        const recBlock: string[] = [];
+        for (let i = recIndex; i < lines.length; i += 1) {
+          const currentLine = lines[i] ?? '';
+          if (i > recIndex && !currentLine.startsWith('      ')) {
+            break;
+          }
+          recBlock.push(currentLine);
+        }
+        expect(recBlock.some((line) => line.includes(unbreakableWord))).toBe(true);
+        const continuationLines = recBlock.slice(1);
+        expect(continuationLines.every((line) => line.startsWith('      '))).toBe(true);
+        expect(continuationLines.some((line) => line.length > 26)).toBe(true);
+
+        // Blank multiline paragraph must not emit trailing indentation whitespace
+        expect(lines.some((line) => line === '      ')).toBe(false);
+        expect(lines.some((line) => line.startsWith('      Second paragraph'))).toBe(true);
+      }
+    },
+  );
 });

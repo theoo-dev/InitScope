@@ -101,4 +101,4 @@ Findings sharing the same `ruleId` remain **distinct** when they differ in `file
   - `failOn: "error"` (default): exits `1` only when `report.summary.errors > 0`.
   - `failOn: "warning"`: exits `1` when `report.summary.errors + report.summary.warnings > 0`.
   - `pass` findings with `severity: "error"` and `not_checked` findings with `severity: "warning"` do not fail a scan.
-- Explicit `--output <path>` exports require `--format json`, resolve relative to the CLI working directory, use exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuse to overwrite existing files, and clean up partially written files on write failure.
+- Explicit `--output <path>` exports require `--format json`, resolve relative to the CLI working directory, use exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuse to overwrite existing files, and make a best-effort attempt to remove partially written files on write failure (preserving the original write error and reporting `partialFileMayRemain: true` when cleanup fails).

@@ -10,11 +10,15 @@ export type ReportOutputErrorCode =
 export interface ReportOutputErrorOptions {
   readonly hint?: string;
   readonly cause?: unknown;
+  readonly cleanupCause?: unknown;
+  readonly partialFileMayRemain?: boolean;
 }
 
 export class ReportOutputError extends Error {
   public readonly code: ReportOutputErrorCode;
   public readonly hint?: string;
+  public readonly cleanupCause?: unknown;
+  public readonly partialFileMayRemain: boolean;
 
   constructor(
     code: ReportOutputErrorCode,
@@ -24,8 +28,12 @@ export class ReportOutputError extends Error {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'ReportOutputError';
     this.code = code;
+    this.partialFileMayRemain = options.partialFileMayRemain ?? false;
     if (options.hint !== undefined) {
       this.hint = options.hint;
+    }
+    if (options.cleanupCause !== undefined) {
+      this.cleanupCause = options.cleanupCause;
     }
   }
 }
@@ -71,8 +79,9 @@ export interface WriteJsonReportResult {
 
 /**
  * Writes a serialized canonical JSON report exclusively to an explicit user-supplied
- * path without overwriting existing files. Cleans up partially written files on write
- * failure without masking the original error.
+ * path without overwriting existing files. Makes a best-effort attempt to remove a
+ * partially written file on write failure without masking the original write error;
+ * if cleanup fails, the thrown `ReportOutputError` reports `partialFileMayRemain: true`.
  */
 export async function writeJsonReportFile(
   outputPath: string,
@@ -204,18 +213,15 @@ export async function writeJsonReportFile(
   }
 
   let writeFailed = false;
+  let writeError: unknown;
+  let cleanupFailed = false;
+  let cleanupError: unknown;
+
   try {
     await handle.writeFile(serializedJson, 'utf8');
   } catch (error) {
     writeFailed = true;
-    throw new ReportOutputError(
-      'OUTPUT_WRITE_FAILED',
-      `Failed while writing report output file: "${resolvedPath}".`,
-      {
-        hint: 'Check available disk space and write permissions.',
-        cause: error,
-      },
-    );
+    writeError = error;
   } finally {
     try {
       await handle.close();
@@ -225,10 +231,35 @@ export async function writeJsonReportFile(
     if (writeFailed) {
       try {
         await fsAdapter.unlink(resolvedPath);
-      } catch {
-        // Best-effort cleanup of a partial file must not mask the write failure.
+      } catch (error) {
+        cleanupFailed = true;
+        cleanupError = error;
       }
     }
+  }
+
+  if (writeFailed) {
+    if (cleanupFailed) {
+      throw new ReportOutputError(
+        'OUTPUT_WRITE_FAILED',
+        `Failed while writing report output file: "${resolvedPath}". Cleanup of the partial file also failed, so a partial output file may remain.`,
+        {
+          hint: 'Check available disk space and write permissions, and inspect or remove any partial output file manually.',
+          cause: writeError,
+          cleanupCause: cleanupError,
+          partialFileMayRemain: true,
+        },
+      );
+    }
+
+    throw new ReportOutputError(
+      'OUTPUT_WRITE_FAILED',
+      `Failed while writing report output file: "${resolvedPath}".`,
+      {
+        hint: 'Check available disk space and write permissions.',
+        cause: writeError,
+      },
+    );
   }
 
   return {

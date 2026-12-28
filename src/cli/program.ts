@@ -58,6 +58,12 @@ const RECOGNIZED_SCAN_OPTIONS: ReadonlySet<string> = new Set([
   '--version',
 ]);
 
+const SHORT_OPTION_LIKE_PATTERN = /^-[A-Za-z][A-Za-z0-9-]*(?:=.*)?$/;
+
+function isOptionLikeToken(token: string): boolean {
+  return token === '--' || token.startsWith('--') || SHORT_OPTION_LIKE_PATTERN.test(token);
+}
+
 function validateScanOptionArguments(argv: readonly string[]): void {
   if (argv[0] !== 'scan') {
     return;
@@ -82,6 +88,15 @@ function validateScanOptionArguments(argv: readonly string[]): void {
         throw new CliError(
           'INVALID_ARGUMENT',
           `Option "${token}" requires ${expectedValue}, but received option "${next}" instead.`,
+          {
+            hint: 'Run "initscope scan --help" for usage information.',
+          },
+        );
+      }
+      if (isOptionLikeToken(next)) {
+        throw new CliError(
+          'INVALID_ARGUMENT',
+          `Option "${token}" requires ${expectedValue}, but received option-like token "${next}" instead.`,
           {
             hint: 'Run "initscope scan --help" for usage information.',
           },

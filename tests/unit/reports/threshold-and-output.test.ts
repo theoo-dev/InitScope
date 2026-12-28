@@ -188,7 +188,6 @@ describe('writeJsonReportFile', () => {
       },
       unlink: async () => {
         events.push('unlink');
-        throw new Error('unlink failure must not mask write error');
       },
     };
 
@@ -197,12 +196,65 @@ describe('writeJsonReportFile', () => {
       expect.unreachable('Expected OUTPUT_WRITE_FAILED');
     } catch (error) {
       expect(error).toBeInstanceOf(ReportOutputError);
-      expect((error as ReportOutputError).code).toBe('OUTPUT_WRITE_FAILED');
-      expect((error as ReportOutputError).cause).toBe(writeError);
+      const outputError = error as ReportOutputError;
+      expect(outputError.code).toBe('OUTPUT_WRITE_FAILED');
+      expect(outputError.cause).toBe(writeError);
+      expect(outputError.cleanupCause).toBeUndefined();
+      expect(outputError.partialFileMayRemain).toBe(false);
+      expect(outputError.message).not.toContain('partial output file may remain');
     }
 
     expect(observedFlags).toBe(constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
     expect(observedMode).toBe(0o600);
+    expect(events).toEqual(['open', 'write', 'close', 'unlink']);
+  });
+
+  it('reports cleanup failure when both write and unlink fail without losing the original write error', async () => {
+    const events: string[] = [];
+    const writeError = Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+    const unlinkError = Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+
+    const bothFailFs: ReportOutputFsAdapter = {
+      stat: async (targetPath) => {
+        if (path.resolve(targetPath) === path.resolve(tempRoot)) {
+          return { isDirectory: () => true };
+        }
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      openExclusive: async () => {
+        events.push('open');
+        return {
+          writeFile: async () => {
+            events.push('write');
+            throw writeError;
+          },
+          close: async () => {
+            events.push('close');
+            throw new Error('close failure must not mask write error');
+          },
+        };
+      },
+      unlink: async () => {
+        events.push('unlink');
+        throw unlinkError;
+      },
+    };
+
+    try {
+      await writeJsonReportFile('report.json', '{}', { cwd: tempRoot, fs: bothFailFs });
+      expect.unreachable('Expected OUTPUT_WRITE_FAILED');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ReportOutputError);
+      const outputError = error as ReportOutputError;
+      expect(outputError.code).toBe('OUTPUT_WRITE_FAILED');
+      expect(outputError.cause).toBe(writeError);
+      expect(outputError.cleanupCause).toBe(unlinkError);
+      expect(outputError.partialFileMayRemain).toBe(true);
+      expect(outputError.message.toLowerCase()).toContain('cleanup');
+      expect(outputError.message.toLowerCase()).toContain('partial output file may remain');
+      expect(outputError.hint?.toLowerCase()).toContain('partial');
+    }
+
     expect(events).toEqual(['open', 'write', 'close', 'unlink']);
   });
 
