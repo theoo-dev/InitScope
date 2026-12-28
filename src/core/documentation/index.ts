@@ -16,6 +16,7 @@ export {
   type DocumentedCommandSource,
   type DocumentedCommandUncertaintyReason,
   type DocumentRuntimeEcosystem,
+  type DocumentRuntimeRole,
   type ExtractedDocumentCommand,
   type ExtractedDocumentRuntimeMention,
   type ExtractedFileReference,

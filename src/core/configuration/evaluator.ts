@@ -933,6 +933,38 @@ export async function evaluateConfigurationCrossValidation(
     const docConflictEntries: string[] = [];
     const docUncertainEntries: string[] = [];
     const docUnsupportedEntries: string[] = [];
+    let hasBytecodeMatchUncertain = false;
+    let hasExplicitRuntimeUncertain = false;
+    let hasUnmatchedUnspecifiedUncertain = false;
+
+    const formatJavaDocMention = (
+      mention: { readonly file: string; readonly line: number },
+      value: string,
+      role?: string,
+    ): string => {
+      const roleSuffix = role !== undefined && role !== 'unspecified' ? `, role=${role}` : '';
+      return `doc(${mention.file}:${mention.line}${roleSuffix})="${value}"`;
+    };
+
+    const bytecodeIntervals = effectiveBuildMajors.flatMap((m) => {
+      const parsed = parseJavaConstraint(String(m));
+      return parsed.supported ? [parsed.intervals] : [];
+    });
+    const toolchainIntervals = toolchains.flatMap((tc) => {
+      const parsed = parseJavaConstraint(String(tc));
+      return parsed.supported ? [parsed.intervals] : [];
+    });
+    const minRequiredBytecodeRange =
+      effectiveBuildMajors.length > 0
+        ? [
+            {
+              min: [Math.max(...effectiveBuildMajors), 0, 0] as const,
+              minInclusive: true,
+              max: null,
+              maxInclusive: true,
+            },
+          ]
+        : undefined;
 
     for (const mention of docMentions) {
       const parsedDoc = parseJavaConstraint(mention.rawVersion);
@@ -943,7 +975,7 @@ export async function evaluateConfigurationCrossValidation(
           source: mention.file,
           line: mention.line,
         });
-        docUnsupportedEntries.push(`doc(${mention.file}:${mention.line})="${mention.rawVersion}"`);
+        docUnsupportedEntries.push(formatJavaDocMention(mention, mention.rawVersion));
         continue;
       }
 
@@ -951,47 +983,51 @@ export async function evaluateConfigurationCrossValidation(
         continue;
       }
 
-      const matchesBytecode = effectiveBuildMajors.some((m) => {
-        const mRange = parseJavaConstraint(String(m));
-        return mRange.supported && rangesIntersect(parsedDoc.intervals, mRange.intervals);
-      });
+      // Unambiguous bytecode incompatibility: even a newer/generic runtime cannot satisfy a lower exact max than target/source/release.
+      if (
+        minRequiredBytecodeRange !== undefined &&
+        !rangesIntersect(parsedDoc.intervals, minRequiredBytecodeRange)
+      ) {
+        docConflictEntries.push(formatJavaDocMention(mention, parsedDoc.normalized));
+        continue;
+      }
 
-      if (toolchains.length > 0) {
-        const matchesToolchain = toolchains.some((tc) => {
-          const tcRange = parseJavaConstraint(String(tc));
-          return tcRange.supported && rangesIntersect(parsedDoc.intervals, tcRange.intervals);
-        });
+      const role = mention.role ?? 'unspecified';
+      const matchesToolchain = toolchainIntervals.some((intervals) =>
+        rangesIntersect(parsedDoc.intervals, intervals),
+      );
+
+      // Explicit build/compiler JDK mentions compare directly against declared JDK toolchains.
+      if (role === 'build_jdk' && toolchains.length > 0) {
         if (!matchesToolchain) {
+          docConflictEntries.push(formatJavaDocMention(mention, parsedDoc.normalized, role));
+        }
+        continue;
+      }
+
+      const matchesBytecode = bytecodeIntervals.some((intervals) =>
+        rangesIntersect(parsedDoc.intervals, intervals),
+      );
+
+      // Generic or runtime mentions are not assumed to describe the compiler JDK toolchain.
+      if (toolchains.length > 0) {
+        if (!matchesToolchain) {
+          docUncertainEntries.push(formatJavaDocMention(mention, parsedDoc.normalized, role));
           if (matchesBytecode) {
-            // Doc matches bytecode target/source/release while JDK toolchain differs: role is ambiguous.
-            docUncertainEntries.push(
-              `doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`,
-            );
-          } else {
-            docConflictEntries.push(
-              `doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`,
-            );
+            hasBytecodeMatchUncertain = true;
+          }
+          if (role === 'runtime') {
+            hasExplicitRuntimeUncertain = true;
+          } else if (!matchesBytecode) {
+            hasUnmatchedUnspecifiedUncertain = true;
           }
         }
         continue;
       }
 
-      // No JDK toolchain declared: compare against bytecode target/source/release/property conservatively.
-      if (matchesBytecode) {
-        continue;
-      }
-
-      const maxRequiredBytecode = Math.max(...effectiveBuildMajors);
-      const minRequiredRange = {
-        min: [maxRequiredBytecode, 0, 0] as const,
-        minInclusive: true,
-        max: null,
-        maxInclusive: true,
-      };
-      if (!rangesIntersect(parsedDoc.intervals, [minRequiredRange])) {
-        docConflictEntries.push(`doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`);
-      } else {
-        docUncertainEntries.push(`doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`);
+      // No JDK toolchain declared: compatible bytecode or newer-allowing requirements do not warn.
+      if (!matchesBytecode) {
+        docUncertainEntries.push(formatJavaDocMention(mention, parsedDoc.normalized, role));
       }
     }
 
@@ -1026,17 +1062,40 @@ export async function evaluateConfigurationCrossValidation(
     }
 
     if (docUncertainEntries.length > 0) {
-      const roleDesc =
-        toolchains.length > 0
-          ? `match declared bytecode level(s) (${effectiveBuildMajors.join('/')}) while the declared JDK toolchain is (${toolchains.join('/')})`
-          : `allow versions newer than the declared bytecode level(s) (${effectiveBuildMajors.join('/')}) with no JDK toolchain declared`;
+      const onlyExplicitRuntime =
+        toolchains.length > 0 &&
+        hasExplicitRuntimeUncertain &&
+        !hasBytecodeMatchUncertain &&
+        !hasUnmatchedUnspecifiedUncertain;
+      let roleDesc: string;
+      if (toolchains.length > 0) {
+        if (onlyExplicitRuntime) {
+          roleDesc = `explicitly describe a runtime requirement that differs from the declared JDK toolchain (${toolchains.join('/')})`;
+        } else if (
+          hasBytecodeMatchUncertain &&
+          !hasUnmatchedUnspecifiedUncertain &&
+          !hasExplicitRuntimeUncertain
+        ) {
+          roleDesc = `match declared bytecode level(s) (${effectiveBuildMajors.join('/')}) while the declared JDK toolchain is (${toolchains.join('/')})`;
+        } else if (hasBytecodeMatchUncertain) {
+          roleDesc = `differ from the declared JDK toolchain (${toolchains.join('/')}) while matching or exceeding declared bytecode level(s) (${effectiveBuildMajors.join('/')}) and may describe a separate runtime requirement rather than the compiler JDK`;
+        } else if (hasExplicitRuntimeUncertain) {
+          roleDesc = `differ from the declared JDK toolchain (${toolchains.join('/')}) and include explicit or unspecified runtime requirements rather than clearly specifying the compiler JDK`;
+        } else {
+          roleDesc = `differ from the declared JDK toolchain (${toolchains.join('/')}) without specifying whether the requirement applies to the compiler JDK or a runtime environment`;
+        }
+      } else {
+        roleDesc = `differ from the declared bytecode level(s) (${effectiveBuildMajors.join('/')}) with no JDK toolchain declared (runtime and compiler JDK versions may legitimately be newer than the bytecode target)`;
+      }
       pushFinding(
         makeFinding({
           ruleId: 'RNT003',
           category: 'runtime',
           status: 'not_checked',
           severity: 'info',
-          title: 'Documented Java version could not be mapped to a single semantic role',
+          title: onlyExplicitRuntime
+            ? 'Documented Java runtime requirement differs from compiler JDK toolchain'
+            : 'Documented Java version could not be mapped to a single semantic role',
           message: `Documented Java requirement(s) (${docUncertainEntries.join(', ')}) ${roleDesc} in "${project.sourcePath}". Because runtime, toolchain, and bytecode target roles can legitimately differ, this is not treated as a definite conflict.`,
           evidence: `ecosystem=java; manifest=${project.sourcePath}; bytecode=${effectiveBuildMajors.join('/') || 'none'}; toolchain=${toolchains.join('/') || 'none'}; doc=${docUncertainEntries.join(', ')}`,
           file: project.sourcePath,

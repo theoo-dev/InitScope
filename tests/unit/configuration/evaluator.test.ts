@@ -570,7 +570,7 @@ describe('evaluateConfigurationCrossValidation', () => {
         mavenRes.findings.some((f) => f.ruleId === 'RNT003' && f.status === 'not_checked'),
       ).toBe(true);
 
-      // Older doc Java 17 vs release 21 (no toolchain) -> definite warning
+      // Older doc Java 17 vs release 21 (with or without toolchain 21) -> definite warning
       const olderDocRoot = await makeTempRepo({
         'pom.xml':
           '<project><properties><maven.compiler.release>21</maven.compiler.release></properties></project>',
@@ -585,11 +585,35 @@ describe('evaluateConfigurationCrossValidation', () => {
         olderRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
       ).toHaveLength(1);
 
-      // Newer doc Java 21 or newer vs explicit JDK toolchain 17 -> definite warning
+      const olderDocWithTcRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(21) }',
+          '  targetCompatibility = JavaVersion.VERSION_21',
+          '}',
+        ].join('\n'),
+        'README.md': 'Requires Java 17.\n',
+      });
+      const olderDocWithTcDisc = await discoverRepository(olderDocWithTcRoot);
+      const olderDocWithTcRes = await evaluateConfigurationCrossValidation(
+        olderDocWithTcDisc,
+        await parseRepositoryMetadata(olderDocWithTcDisc),
+      );
+      expect(
+        olderDocWithTcRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toHaveLength(1);
+    });
+
+    it('emits RNT003 not_checked when generic or runtime Java doc mentions differ from a JDK toolchain', async () => {
+      // Toolchain 17 + target 17 + generic doc "Requires Java 21 or newer." -> not_checked (NOT warning)
       const olderTcRoot = await makeTempRepo({
         'build.gradle.kts': [
           'plugins { java }',
-          'java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(17) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
         ].join('\n'),
         'README.md': 'Requires Java 21 or newer.\n',
       });
@@ -600,7 +624,62 @@ describe('evaluateConfigurationCrossValidation', () => {
       );
       expect(
         olderTcRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
-      ).toHaveLength(1);
+      ).toEqual([]);
+      const olderTcNotChecked = olderTcRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'not_checked',
+      );
+      expect(olderTcNotChecked).toHaveLength(1);
+      expect(olderTcNotChecked[0]?.message).toContain(
+        'without specifying whether the requirement applies to the compiler JDK or a runtime environment',
+      );
+
+      // Toolchain 17 + target 17 + explicit runtime mention -> not_checked with role=runtime evidence & wording
+      const explicitRuntimeRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(17) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Runs on Java 21 or newer.\n',
+      });
+      const explicitRuntimeDisc = await discoverRepository(explicitRuntimeRoot);
+      const explicitRuntimeRes = await evaluateConfigurationCrossValidation(
+        explicitRuntimeDisc,
+        await parseRepositoryMetadata(explicitRuntimeDisc),
+      );
+      expect(
+        explicitRuntimeRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      const explicitRuntimeNotChecked = explicitRuntimeRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'not_checked',
+      );
+      expect(explicitRuntimeNotChecked).toHaveLength(1);
+      expect(explicitRuntimeNotChecked[0]?.evidence).toContain('role=runtime');
+      expect(explicitRuntimeNotChecked[0]?.message).toContain(
+        'explicitly describe a runtime requirement that differs from the declared JDK toolchain (17)',
+      );
+
+      // Bytecode target / project phrasings must NOT be misclassified as build_jdk
+      const targetPhraseRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(21) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Compile Java 17 bytecode with JDK 21.\nJava 17 compiler target.\n',
+      });
+      const targetPhraseDisc = await discoverRepository(targetPhraseRoot);
+      const targetPhraseRes = await evaluateConfigurationCrossValidation(
+        targetPhraseDisc,
+        await parseRepositoryMetadata(targetPhraseDisc),
+      );
+      expect(
+        targetPhraseRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
 
       // Doc Java 17 when JDK toolchain is 21 AND bytecode target is 17 -> ambiguous role -> not_checked (NOT warning)
       const splitRoleRoot = await makeTempRepo({
@@ -621,8 +700,125 @@ describe('evaluateConfigurationCrossValidation', () => {
       expect(
         splitRoleRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
       ).toEqual([]);
+      const splitRoleNotChecked = splitRoleRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'not_checked',
+      );
+      expect(splitRoleNotChecked).toHaveLength(1);
+      expect(splitRoleNotChecked[0]?.message).toContain(
+        'match declared bytecode level(s) (17) while the declared JDK toolchain is (21)',
+      );
+
+      // Mixed bytecode-matching + exceeding-toolchain mentions -> combined accurate message
+      const mixedRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(21) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Requires Java 17.\nRequires Java 24 or newer.\n',
+      });
+      const mixedDisc = await discoverRepository(mixedRoot);
+      const mixedRes = await evaluateConfigurationCrossValidation(
+        mixedDisc,
+        await parseRepositoryMetadata(mixedDisc),
+      );
       expect(
-        splitRoleRes.findings.some((f) => f.ruleId === 'RNT003' && f.status === 'not_checked'),
+        mixedRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      const mixedNotChecked = mixedRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'not_checked',
+      );
+      expect(mixedNotChecked).toHaveLength(1);
+      expect(mixedNotChecked[0]?.message).toContain(
+        'matching or exceeding declared bytecode level(s) (17)',
+      );
+    });
+
+    it('warns on explicit build-JDK conflicts with toolchain and marks unsupported Java doc syntax not_checked', async () => {
+      // Explicit build/compiler JDK doc conflicting with toolchain 17 -> definite warning
+      const buildJdkConflictRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(17) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Build with JDK 21.\nRequires compiler JDK 21.\n',
+      });
+      const buildJdkConflictDisc = await discoverRepository(buildJdkConflictRoot);
+      const buildJdkConflictRes = await evaluateConfigurationCrossValidation(
+        buildJdkConflictDisc,
+        await parseRepositoryMetadata(buildJdkConflictDisc),
+      );
+      const buildJdkWarnings = buildJdkConflictRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'warning',
+      );
+      expect(buildJdkWarnings).toHaveLength(1);
+      expect(buildJdkWarnings[0]?.evidence).toContain('role=build_jdk');
+
+      // Explicit build/compiler JDK doc matching toolchain 21 -> zero RNT003 findings
+      const buildJdkMatchRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(21) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Build with JDK 21.\n',
+      });
+      const buildJdkMatchDisc = await discoverRepository(buildJdkMatchRoot);
+      const buildJdkMatchRes = await evaluateConfigurationCrossValidation(
+        buildJdkMatchDisc,
+        await parseRepositoryMetadata(buildJdkMatchDisc),
+      );
+      expect(buildJdkMatchRes.findings.filter((f) => f.ruleId === 'RNT003')).toEqual([]);
+
+      // Unsupported Java documentation version syntax (injected directly since Markdown extractor normalizes major integers)
+      const unsupportedDocRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }',
+        ].join('\n'),
+        'README.md': '# Java Project\n',
+      });
+      const unsupportedDocDisc = await discoverRepository(unsupportedDocRoot);
+      const unsupportedDocMeta = await parseRepositoryMetadata(unsupportedDocDisc);
+      const baseDocResult = await evaluateDocumentationConsistency(
+        unsupportedDocDisc,
+        unsupportedDocMeta,
+      );
+      const unsupportedDocRes = await evaluateConfigurationCrossValidation(
+        unsupportedDocDisc,
+        unsupportedDocMeta,
+        {
+          documentationResult: {
+            ...baseDocResult,
+            extractedRuntimeMentions: [
+              {
+                ecosystem: 'java',
+                rawVersion: '17.0',
+                role: 'unspecified',
+                file: 'README.md',
+                line: 1,
+              },
+            ],
+          },
+        },
+      );
+      expect(
+        unsupportedDocRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      const unsupportedNotChecked = unsupportedDocRes.findings.filter(
+        (f) => f.ruleId === 'RNT003' && f.status === 'not_checked',
+      );
+      expect(unsupportedNotChecked).toHaveLength(1);
+      expect(unsupportedNotChecked[0]?.title).toContain('syntax could not be normalized');
+      expect(
+        unsupportedDocRes.diagnostics.some((d) => d.code === 'UNSUPPORTED_VERSION_SYNTAX'),
       ).toBe(true);
     });
 

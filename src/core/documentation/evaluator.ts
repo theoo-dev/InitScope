@@ -673,7 +673,8 @@ export async function evaluateDocumentationConsistency(
       compareOrdinal(a.file, b.file) ||
       a.line - b.line ||
       compareOrdinal(a.ecosystem, b.ecosystem) ||
-      compareOrdinal(a.rawVersion, b.rawVersion),
+      compareOrdinal(a.rawVersion, b.rawVersion) ||
+      compareOrdinal(a.role ?? '', b.role ?? ''),
   );
   extractedFileReferences.sort(
     (a, b) =>

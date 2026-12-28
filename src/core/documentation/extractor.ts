@@ -10,6 +10,7 @@ import type {
   DocumentationDiagnostic,
   DocumentedCommandSource,
   DocumentedCommandUncertaintyReason,
+  DocumentRuntimeRole,
   ExtractedDocumentCommand,
   ExtractedDocumentRuntimeMention,
   ExtractedFileReference,
@@ -1193,6 +1194,61 @@ const PHP_VERSION_MENTION_PATTERN =
   /\bPHP\s+(?:version\s+)?((?:>=|<=|>|<|\^|~)\s*\d+\.\d+(?:\.\d+)?|\d+\.\d+(?:\.\d+)?(?:\.x|\.\*|\+)?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
 const JAVA_VERSION_MENTION_PATTERN =
   /\b(?:Java|JDK|OpenJDK)\s+(?:version\s+)?((?:>=|<=|>|<)\s*(?:1\.\d+|\d{1,2})|(?:1\.\d+|\d{1,2})\+?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
+const JAVA_BUILD_JDK_BEFORE_PATTERN =
+  /\b(?:(?:build(?:s|ing)?|built)\s+(?:with|using|on)|build(?:ing)?\s+requires?|compil(?:e[sd]?|ing)\s+(?:with|using|on)|(?:maven|gradle|build|compiler)\s+toolchain|toolchain)(?::\s*|\s+)(?:(?:the|a|an)\s+)?(?:version\s+)?$/i;
+const JAVA_BUILD_JDK_NOUN_BEFORE_PATTERN = /\b(?:build|compiler)(?::\s*|\s+)(?:(?:the|a|an)\s+)?$/i;
+const JAVA_BUILD_JDK_AFTER_PATTERN =
+  /^\s+(?:toolchain|build\s+jdk|compiler(?!\s+(?:target|source|release|level|compatibility)\b))\b/i;
+const JAVA_BYTECODE_LEVEL_AFTER_PATTERN =
+  /^\s+(?:bytecode|target|source|release|level|compatibility)\b/i;
+const JAVA_RUNTIME_BEFORE_PATTERN =
+  /\b(?:runtime|jre|run(?:s|ning)?\s+(?:on|with|using))(?::\s*|\s+)(?:(?:the|a|an)\s+)?(?:version\s+)?$/i;
+const JAVA_RUNTIME_AFTER_PATTERN = /^\s+(?:runtime|jre|at\s+runtime)\b/i;
+
+function classifyJavaMentionRole(text: string, start: number, end: number): DocumentRuntimeRole {
+  const sliceStart = Math.max(0, start - 48);
+  let beforeSlice = text.slice(sliceStart, start);
+  if (sliceStart > 0 && /\w/.test(text[sliceStart - 1] ?? '')) {
+    const firstWs = beforeSlice.search(/\s/);
+    beforeSlice = firstWs >= 0 ? beforeSlice.slice(firstWs + 1) : '';
+  }
+
+  const boundaryIdx = Math.max(
+    beforeSlice.lastIndexOf('.'),
+    beforeSlice.lastIndexOf(';'),
+    beforeSlice.lastIndexOf('!'),
+    beforeSlice.lastIndexOf('?'),
+    beforeSlice.lastIndexOf(','),
+    beforeSlice.lastIndexOf('('),
+    beforeSlice.lastIndexOf(')'),
+  );
+  const beforeClause = boundaryIdx >= 0 ? beforeSlice.slice(boundaryIdx + 1) : beforeSlice;
+
+  const afterSlice = text.slice(end, Math.min(text.length, end + 32));
+  const afterBoundaryMatch = /[.;!?,()]/.exec(afterSlice);
+  const afterClause =
+    afterBoundaryMatch !== null ? afterSlice.slice(0, afterBoundaryMatch.index) : afterSlice;
+
+  if (JAVA_BYTECODE_LEVEL_AFTER_PATTERN.test(afterClause)) {
+    return 'unspecified';
+  }
+
+  const isJdkToken = /^(?:JDK|OpenJDK)\b/i.test(text.slice(start, end));
+  const isBuildJdk =
+    JAVA_BUILD_JDK_BEFORE_PATTERN.test(beforeClause) ||
+    (isJdkToken && JAVA_BUILD_JDK_NOUN_BEFORE_PATTERN.test(beforeClause)) ||
+    JAVA_BUILD_JDK_AFTER_PATTERN.test(afterClause);
+  const isRuntime =
+    JAVA_RUNTIME_BEFORE_PATTERN.test(beforeClause) || JAVA_RUNTIME_AFTER_PATTERN.test(afterClause);
+
+  if (isBuildJdk && !isRuntime) {
+    return 'build_jdk';
+  }
+  if (isRuntime && !isBuildJdk) {
+    return 'runtime';
+  }
+  return 'unspecified';
+}
 
 function sanitizeLineForRuntimeMentions(line: string): string {
   // Replace inline backtick spans and Markdown link destinations with spaces to avoid false matches in URLs/commands.
@@ -1360,10 +1416,13 @@ function extractRuntimeMentionsFromLine(
   for (const m of text.matchAll(JAVA_VERSION_MENTION_PATTERN)) {
     const v = m[1];
     const qualifier = m[2];
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
     if (v !== undefined) {
       mentions.push({
         ecosystem: 'java',
         rawVersion: normalizeMention(v, qualifier),
+        role: classifyJavaMentionRole(text, start, end),
         file: sourcePath,
         line: lineNumber,
       });

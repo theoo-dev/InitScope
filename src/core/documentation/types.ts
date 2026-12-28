@@ -61,6 +61,8 @@ export interface ExtractedInstallCommand {
 
 export type DocumentRuntimeEcosystem = 'node' | 'php' | 'java';
 
+export type DocumentRuntimeRole = 'unspecified' | 'build_jdk' | 'runtime';
+
 /**
  * Normalized runtime version mention extracted from Markdown documentation prose.
  * Only the concise version expression is retained (never the full Markdown line).
@@ -68,6 +70,8 @@ export type DocumentRuntimeEcosystem = 'node' | 'php' | 'java';
 export interface ExtractedDocumentRuntimeMention {
   readonly ecosystem: DocumentRuntimeEcosystem;
   readonly rawVersion: string;
+  /** Semantic role inferred conservatively for Java mentions; omitted for Node/PHP mentions. */
+  readonly role?: DocumentRuntimeRole;
   readonly file: string;
   readonly line: number;
 }
