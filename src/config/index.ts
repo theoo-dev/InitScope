@@ -44,6 +44,7 @@ export { loadRepositoryConfig } from './loader.js';
 export {
   buildConfigurationCrossValidationOptionsFromConfig,
   buildDiscoveryOptionsFromConfig,
+  buildDocumentationOptionsFromConfig,
   buildEnvironmentOptionsFromConfig,
   buildProfileSelectionOptionsFromConfig,
   getEnabledAnalysisChecks,

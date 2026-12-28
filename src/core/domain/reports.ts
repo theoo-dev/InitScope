@@ -5,6 +5,14 @@ export const REPORT_SCHEMA_VERSION = '1.0' as const;
 
 export type ReportSchemaVersion = typeof REPORT_SCHEMA_VERSION;
 
+/**
+ * Semantic version of the implemented InitScope rule catalogue.
+ * Deliberately versioned independently from `REPORT_SCHEMA_VERSION` and CLI `tool.version`.
+ */
+export const RULE_SET_VERSION = '0.1.0' as const;
+
+export type RuleSetVersion = typeof RULE_SET_VERSION;
+
 export interface ScanReportTool {
   readonly name: 'InitScope';
   readonly version: string;

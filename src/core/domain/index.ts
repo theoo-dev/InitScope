@@ -40,10 +40,12 @@ export {
 
 export {
   REPORT_SCHEMA_VERSION,
+  RULE_SET_VERSION,
   createScanReport,
   deriveScanSummary,
   type CreateScanReportInput,
   type ReportSchemaVersion,
+  type RuleSetVersion,
   type ScanReport,
   type ScanReportProject,
   type ScanReportTool,

@@ -109,4 +109,26 @@ describe('validateScanOptions', () => {
       );
     },
   );
+
+  it('accepts --output with --format json and rejects invalid --output combinations', () => {
+    expect(validateScanOptions({ format: 'json', outputPath: 'reports/out.json' })).toEqual({
+      profile: 'auto',
+      format: 'json',
+      outputPath: 'reports/out.json',
+      noConfig: false,
+      failOn: 'error',
+    });
+
+    expect(() => validateScanOptions({ outputPath: 'out.json' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+    );
+    expect(() => validateScanOptions({ format: 'terminal', outputPath: 'out.json' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+    );
+    for (const badOutput of ['', '   ', 'bad\0out.json']) {
+      expect(() => validateScanOptions({ format: 'json', outputPath: badOutput })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', exitCode: 2 }),
+      );
+    }
+  });
 });

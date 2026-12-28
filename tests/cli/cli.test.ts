@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { ReportOutputFsAdapter } from '../../src/core/reports/index.js';
 import { EXIT_CODES } from '../../src/cli/errors.js';
 import type { CliHandlers, ScanRequest } from '../../src/cli/handlers.js';
 import type { PathAccessAdapter } from '../../src/cli/path-validator.js';
@@ -29,6 +30,7 @@ async function invokeCli(
     cwd?: string;
     handlers?: CliHandlers;
     fsAccess?: PathAccessAdapter;
+    reportOutputFs?: ReportOutputFsAdapter;
   } = {},
 ): Promise<CapturedRun> {
   let stdout = '';
@@ -38,6 +40,7 @@ async function invokeCli(
     cwd: options.cwd,
     handlers: options.handlers,
     fsAccess: options.fsAccess,
+    reportOutputFs: options.reportOutputFs,
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -151,6 +154,7 @@ describe('InitScope CLI shell', () => {
     it.each([
       { argv: ['scan', '--profile'] },
       { argv: ['scan', '--format'] },
+      { argv: ['scan', '--output'] },
       { argv: ['scan', '--config'] },
       { argv: ['scan', '--fail-on'] },
     ])(
@@ -182,6 +186,11 @@ describe('InitScope CLI shell', () => {
         valueHint: 'format',
       },
       { argv: ['scan', '--fail-on', '--no-config'], option: '--fail-on', valueHint: 'threshold' },
+      {
+        argv: ['scan', '--output', '--format', 'json'],
+        option: '--output',
+        valueHint: 'path',
+      },
     ])(
       'rejects recognized option consumed as value for $option ($argv)',
       async ({ argv, option, valueHint }) => {
@@ -193,6 +202,101 @@ describe('InitScope CLI shell', () => {
         expect(result.stderr.toLowerCase()).toContain(valueHint);
       },
     );
+
+    it.each([
+      { argv: ['scan', '--output', '--bogus'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--profile', '--bogus'], option: '--profile', valueHint: 'profile' },
+      { argv: ['scan', '--format', '--bogus'], option: '--format', valueHint: 'format' },
+      { argv: ['scan', '--config', '--bogus'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--fail-on', '--bogus'], option: '--fail-on', valueHint: 'threshold' },
+      { argv: ['scan', '--output', '--unknown=1'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--config', '--unknown=1'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--output', '-x'], option: '--output', valueHint: 'path' },
+      { argv: ['scan', '--profile', '-x'], option: '--profile', valueHint: 'profile' },
+      { argv: ['scan', '--format', '-q=1'], option: '--format', valueHint: 'format' },
+      { argv: ['scan', '--config', '-z'], option: '--config', valueHint: 'path' },
+      { argv: ['scan', '--fail-on', '-w'], option: '--fail-on', valueHint: 'threshold' },
+      { argv: ['scan', '--output', '--'], option: '--output', valueHint: 'path' },
+      {
+        argv: ['scan', '--format=json', '--output', '--bogus'],
+        option: '--output',
+        valueHint: 'path',
+      },
+    ])(
+      'rejects unrecognized option-like token consumed as value for $option ($argv)',
+      async ({ argv, option, valueHint }) => {
+        const result = await invokeCli(argv, { cwd: tempRoot });
+
+        expect(result.exitCode).toBe(EXIT_CODES.ERROR);
+        expect(result.stderr).toContain('Error [INVALID_ARGUMENT]:');
+        expect(result.stderr).toContain(option);
+        expect(result.stderr.toLowerCase()).toContain(valueHint);
+      },
+    );
+
+    it('preserves --option=value syntax, explicit relative hyphen paths, and positional paths after --', async () => {
+      const captured: ScanRequest[] = [];
+      const handlers: CliHandlers = {
+        scan: async (request) => {
+          captured.push(request);
+          return EXIT_CODES.SUCCESS;
+        },
+        listProfiles: async () => EXIT_CODES.SUCCESS,
+        listHistory: async () => EXIT_CODES.SUCCESS,
+        initConfig: async () => EXIT_CODES.SUCCESS,
+      };
+
+      const equalsResult = await invokeCli(
+        [
+          'scan',
+          tempRoot,
+          '--profile=node',
+          '--format=json',
+          '--output=-report.json',
+          '--config=./-initscope.config.json',
+          '--fail-on=warning',
+        ],
+        { handlers },
+      );
+      expect(equalsResult.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[0]).toEqual({
+        targetPath: path.resolve(tempRoot),
+        options: {
+          profile: 'node',
+          format: 'json',
+          outputPath: '-report.json',
+          configPath: './-initscope.config.json',
+          noConfig: false,
+          failOn: 'warning',
+        },
+      });
+
+      const relHyphenResult = await invokeCli(
+        [
+          'scan',
+          tempRoot,
+          '--format',
+          'json',
+          '--output',
+          './-report.json',
+          '--config',
+          './-initscope.config.json',
+        ],
+        { handlers },
+      );
+      expect(relHyphenResult.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[1]?.options.outputPath).toBe('./-report.json');
+      expect(captured[1]?.options.configPath).toBe('./-initscope.config.json');
+
+      const dashDashDir = path.join(tempRoot, '-repo');
+      await mkdir(dashDashDir);
+      const afterTerminator = await invokeCli(['scan', '--', '-repo'], {
+        cwd: tempRoot,
+        handlers,
+      });
+      expect(afterTerminator.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(captured[2]?.targetPath).toBe(path.resolve(dashDashDir));
+    });
 
     it.each([['profiles'], ['config']])(
       'rejects parent command %s without subcommand with INVALID_ARGUMENT and exit 2',
@@ -206,13 +310,14 @@ describe('InitScope CLI shell', () => {
   });
 
   describe('scan path and option validation', () => {
-    it('defaults scan path to cwd and returns NOT_IMPLEMENTED (exit 2) without faking success', async () => {
+    it('defaults scan path to cwd and emits a terminal readiness report (exit 0) for an empty repo', async () => {
       const result = await invokeCli(['scan'], { cwd: tempRoot });
 
-      expect(result.exitCode).toBe(EXIT_CODES.ERROR);
-      expect(result.stderr).toContain('Error [NOT_IMPLEMENTED]:');
-      expect(result.stderr).toContain(path.resolve(tempRoot));
-      expect(result.stdout).toBe('');
+      expect(result.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(result.stdout).toContain('InitScope v');
+      expect(result.stdout).toContain('Summary');
+      expect(result.stdout).toContain('generic');
+      expect(result.stderr).toBe('');
     });
 
     it('resolves relative paths, absolute paths, and paths with spaces before calling handler', async () => {
@@ -397,8 +502,9 @@ describe('InitScope CLI shell', () => {
       expect(badAuto.stderr).toContain('Error [INVALID_CONFIG]:');
 
       const bypassed = await invokeCli(['scan', tempRoot, '--no-config']);
-      expect(bypassed.exitCode).toBe(EXIT_CODES.ERROR);
-      expect(bypassed.stderr).toContain('Error [NOT_IMPLEMENTED]:');
+      expect(bypassed.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(bypassed.stdout).toContain('InitScope v');
+      expect(bypassed.stderr).toBe('');
 
       const missingExplicit = await invokeCli(['scan', tempRoot, '--config', 'missing.json']);
       expect(missingExplicit.exitCode).toBe(EXIT_CODES.ERROR);
@@ -407,6 +513,126 @@ describe('InitScope CLI shell', () => {
       const escapedExplicit = await invokeCli(['scan', tempRoot, '--config', '../outside.json']);
       expect(escapedExplicit.exitCode).toBe(EXIT_CODES.ERROR);
       expect(escapedExplicit.stderr).toContain('Error [INVALID_CONFIG]:');
+    });
+
+    it('supports --format json stdout, --output file export (no overwrite), exit codes, and secret safety', async () => {
+      const repoDir = path.join(tempRoot, 'scan-repo');
+      const outDir = path.join(tempRoot, 'out');
+      await mkdir(repoDir);
+      await mkdir(outDir);
+      await writeFile(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'scan-repo', scripts: { test: 'vitest' } }),
+        'utf8',
+      );
+      await writeFile(path.join(repoDir, '.env'), 'API_KEY=CLI_SECRET_SENTINEL\n', 'utf8');
+      await writeFile(path.join(repoDir, '.env.example'), 'PORT=\n', 'utf8');
+      await writeFile(path.join(repoDir, 'app.js'), 'console.log(process.env.API_KEY);\n', 'utf8');
+      await writeFile(path.join(repoDir, 'README.md'), '```bash\nnpm run missing\n```\n', 'utf8');
+
+      // Default error threshold -> warning findings exit 0
+      const jsonWarnOk = await invokeCli(['scan', repoDir, '--format', 'json']);
+      expect(jsonWarnOk.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(jsonWarnOk.stderr).toBe('');
+      const parsed = JSON.parse(jsonWarnOk.stdout) as {
+        schemaVersion: string;
+        ruleSetVersion: string;
+        summary: { warnings: number; errors: number };
+      };
+      expect(parsed.schemaVersion).toBe('1.0');
+      expect(parsed.ruleSetVersion).toBe('0.1.0');
+      expect(parsed.summary.warnings).toBeGreaterThanOrEqual(1);
+      expect(jsonWarnOk.stdout).not.toContain('CLI_SECRET_SENTINEL');
+      expect(jsonWarnOk.stdout).not.toContain('\u001b[');
+      const canonicalRepoDir = await realpath(repoDir);
+      expect(jsonWarnOk.stdout).not.toContain(repoDir);
+      expect(jsonWarnOk.stdout).not.toContain(canonicalRepoDir);
+
+      // --fail-on warning -> exits 1
+      const warnFail = await invokeCli([
+        'scan',
+        repoDir,
+        '--format',
+        'json',
+        '--fail-on',
+        'warning',
+      ]);
+      expect(warnFail.exitCode).toBe(EXIT_CODES.THRESHOLD_EXCEEDED);
+      expect(warnFail.stderr).toBe('');
+
+      // Config failurePolicy.failOn = warning, overridden by explicit --fail-on error
+      await writeFile(
+        path.join(repoDir, 'initscope.config.json'),
+        JSON.stringify({ version: 1, failurePolicy: { failOn: 'warning' } }),
+        'utf8',
+      );
+      expect((await invokeCli(['scan', repoDir, '--format', 'json'])).exitCode).toBe(
+        EXIT_CODES.THRESHOLD_EXCEEDED,
+      );
+      expect(
+        (await invokeCli(['scan', repoDir, '--format', 'json', '--fail-on', 'error'])).exitCode,
+      ).toBe(EXIT_CODES.SUCCESS);
+
+      // --output writes canonical JSON file without printing JSON to stdout and refuses overwrite
+      const outputFile = path.join(outDir, 'report.json');
+      const fileExport = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'out/report.json', '--fail-on', 'error'],
+        { cwd: tempRoot },
+      );
+      expect(fileExport.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(fileExport.stdout).toBe('');
+      expect(fileExport.stderr).toBe('');
+      const exportedText = await readFile(outputFile, 'utf8');
+      expect(exportedText).not.toContain('CLI_SECRET_SENTINEL');
+      expect(JSON.parse(exportedText)).toMatchObject({ schemaVersion: '1.0' });
+
+      const overwriteAttempt = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'out/report.json'],
+        { cwd: tempRoot },
+      );
+      expect(overwriteAttempt.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(overwriteAttempt.stderr).toContain('Error [OUTPUT_ALREADY_EXISTS]:');
+
+      // --output without --format json rejected
+      const badCombo = await invokeCli(['scan', repoDir, '--output', 'out/other.json'], {
+        cwd: tempRoot,
+      });
+      expect(badCombo.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(badCombo.stderr).toContain('Error [INVALID_ARGUMENT]:');
+
+      // Invalid output parent directory rejected
+      const badDir = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'nope/report.json'],
+        { cwd: tempRoot },
+      );
+      expect(badDir.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(badDir.stderr).toContain('Error [INVALID_OUTPUT_PATH]:');
+
+      // Write failure paired with cleanup failure still exits 2 and warns partial file may remain
+      const failingOutputFs: ReportOutputFsAdapter = {
+        stat: async (targetPath) => {
+          if (path.resolve(targetPath) === path.resolve(tempRoot)) {
+            return { isDirectory: () => true };
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
+        openExclusive: async () => ({
+          writeFile: async () => {
+            throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+          },
+          close: async () => undefined,
+        }),
+        unlink: async () => {
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        },
+      };
+      const partialFail = await invokeCli(
+        ['scan', repoDir, '--format', 'json', '--output', 'partial.json'],
+        { cwd: tempRoot, reportOutputFs: failingOutputFs },
+      );
+      expect(partialFail.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(partialFail.stderr).toContain('Error [OUTPUT_WRITE_FAILED]:');
+      expect(partialFail.stderr.toLowerCase()).toContain('partial');
     });
 
     it('passes explicit CLI overrides separately from defaults to the scan handler', async () => {
@@ -488,12 +714,9 @@ describe('InitScope CLI shell', () => {
       const helpRun = await execFileAsync(process.execPath, [binPath, '--help']);
       expect(helpRun.stdout).toContain('initscope');
 
-      await expect(
-        execFileAsync(process.execPath, [binPath, 'scan', tempRoot]),
-      ).rejects.toMatchObject({
-        code: EXIT_CODES.ERROR,
-        stderr: expect.stringContaining('Error [NOT_IMPLEMENTED]:'),
-      });
+      const scanRun = await execFileAsync(process.execPath, [binPath, 'scan', tempRoot]);
+      expect(scanRun.stdout).toContain('InitScope v');
+      expect(scanRun.stdout).toContain('Summary');
 
       await expect(execFileAsync(process.execPath, [binPath, 'nope'])).rejects.toMatchObject({
         code: EXIT_CODES.ERROR,

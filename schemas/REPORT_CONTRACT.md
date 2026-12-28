@@ -87,3 +87,18 @@ Findings sharing the same `ruleId` remain **distinct** when they differ in `file
 - `validateScanReport(input: unknown)` validates against `schemas/report.schema.json` (JSON Schema Draft 2020-12 via Ajv + `ajv-formats`) — including `ruleId` prefix ↔ `category` consistency, `uniqueItems: true` on `profiles` and `findings`, and exact `summary` count consistency — returning `{ valid: true, report, issues: [] }` or `{ valid: false, issues }`. It accepts unsorted `findings`/`profiles` arrays from external producers so schema validation remains order-tolerant while canonical ordering is guaranteed by `createScanReport` and `serializeScanReport`.
 - `serializeScanReport(report: ScanReport)` validates the report (throwing `ReportValidationError` if invalid), normalizes `findings`, orders `profiles` deterministically, derives `summary`, and emits canonical key-ordered JSON with 2-space indentation and a trailing newline.
 - Schema loading resolves relative to `import.meta.url`, never `process.cwd()`, and returns a cloned copy so callers cannot mutate the cached schema object.
+
+## Rule-Set Versioning Policy (Phase 10)
+
+- `RULE_SET_VERSION` is exported from `src/core/domain/reports.ts` (and `src/index.ts`) independently of `REPORT_SCHEMA_VERSION` (`"1.0"`) and CLI `tool.version` (`package.json`).
+- The initial v0.1 implemented rule catalogue uses `"0.1.0"`.
+- Bump `RULE_SET_VERSION` when rule semantics, active rule IDs, or finding classification rules change; bump `REPORT_SCHEMA_VERSION` only when the report envelope structure changes.
+
+## Single-Source Rendering & Failure Thresholds (Phase 10)
+
+- Both canonical JSON (`serializeScanReport`) and terminal output (`renderTerminalReport`) consume the **same** validated `ScanReport` object. Renderers must not recalculate `summary` counters or re-evaluate checks.
+- `evaluateFailureThreshold(report, threshold)` evaluates strictly by finding **`status`** (never `severity` alone):
+  - `failOn: "error"` (default): exits `1` only when `report.summary.errors > 0`.
+  - `failOn: "warning"`: exits `1` when `report.summary.errors + report.summary.warnings > 0`.
+  - `pass` findings with `severity: "error"` and `not_checked` findings with `severity: "warning"` do not fail a scan.
+- Explicit `--output <path>` exports require `--format json`, resolve relative to the CLI working directory, use exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuse to overwrite existing files, and make a best-effort attempt to remove partially written files on write failure (preserving the original write error and reporting `partialFileMayRemain: true` when cleanup fails).
