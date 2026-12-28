@@ -527,5 +527,392 @@ describe('evaluateConfigurationCrossValidation', () => {
       expect(manyDoc.truncatedReasons).toContain('max_commands_per_document');
       expect(manyDoc.diagnostics.some((d) => d.code === 'LIMIT_REACHED')).toBe(true);
     });
+
+    it('distinguishes Java documented minimum runtime requirements from bytecode target/source/release vs toolchain', async () => {
+      // Newer doc runtime vs older bytecode target/source (no toolchain) -> not_checked, NOT warning
+      const gradleNoTcRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  sourceCompatibility = JavaVersion.VERSION_17',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Requires Java 21 or newer.\n',
+      });
+      const gradleDisc = await discoverRepository(gradleNoTcRoot);
+      const gradleRes = await evaluateConfigurationCrossValidation(
+        gradleDisc,
+        await parseRepositoryMetadata(gradleDisc),
+      );
+      expect(
+        gradleRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      expect(
+        gradleRes.findings.some((f) => f.ruleId === 'RNT003' && f.status === 'not_checked'),
+      ).toBe(true);
+
+      // Exact Java 21 doc vs Maven release 17 (no toolchain) -> not_checked, NOT warning
+      const mavenNoTcRoot = await makeTempRepo({
+        'pom.xml':
+          '<project><properties><maven.compiler.release>17</maven.compiler.release></properties></project>',
+        'README.md': 'Requires Java 21.\n',
+      });
+      const mavenDisc = await discoverRepository(mavenNoTcRoot);
+      const mavenRes = await evaluateConfigurationCrossValidation(
+        mavenDisc,
+        await parseRepositoryMetadata(mavenDisc),
+      );
+      expect(
+        mavenRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      expect(
+        mavenRes.findings.some((f) => f.ruleId === 'RNT003' && f.status === 'not_checked'),
+      ).toBe(true);
+
+      // Older doc Java 17 vs release 21 (no toolchain) -> definite warning
+      const olderDocRoot = await makeTempRepo({
+        'pom.xml':
+          '<project><properties><maven.compiler.release>21</maven.compiler.release></properties></project>',
+        'README.md': 'Requires Java 17.\n',
+      });
+      const olderDisc = await discoverRepository(olderDocRoot);
+      const olderRes = await evaluateConfigurationCrossValidation(
+        olderDisc,
+        await parseRepositoryMetadata(olderDisc),
+      );
+      expect(
+        olderRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toHaveLength(1);
+
+      // Newer doc Java 21 or newer vs explicit JDK toolchain 17 -> definite warning
+      const olderTcRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }',
+        ].join('\n'),
+        'README.md': 'Requires Java 21 or newer.\n',
+      });
+      const olderTcDisc = await discoverRepository(olderTcRoot);
+      const olderTcRes = await evaluateConfigurationCrossValidation(
+        olderTcDisc,
+        await parseRepositoryMetadata(olderTcDisc),
+      );
+      expect(
+        olderTcRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toHaveLength(1);
+
+      // Doc Java 17 when JDK toolchain is 21 AND bytecode target is 17 -> ambiguous role -> not_checked (NOT warning)
+      const splitRoleRoot = await makeTempRepo({
+        'build.gradle.kts': [
+          'plugins { java }',
+          'java {',
+          '  toolchain { languageVersion = JavaLanguageVersion.of(21) }',
+          '  targetCompatibility = JavaVersion.VERSION_17',
+          '}',
+        ].join('\n'),
+        'README.md': 'Requires Java 17.\n',
+      });
+      const splitRoleDisc = await discoverRepository(splitRoleRoot);
+      const splitRoleRes = await evaluateConfigurationCrossValidation(
+        splitRoleDisc,
+        await parseRepositoryMetadata(splitRoleDisc),
+      );
+      expect(
+        splitRoleRes.findings.filter((f) => f.ruleId === 'RNT003' && f.status === 'warning'),
+      ).toEqual([]);
+      expect(
+        splitRoleRes.findings.some((f) => f.ruleId === 'RNT003' && f.status === 'not_checked'),
+      ).toBe(true);
+    });
+
+    it('propagates conflicting and unsupported root workspace evidence to nested CFG001/CFG002 checks', async () => {
+      // Conflicting root lockfiles (package-lock.json + yarn.lock)
+      const rootConflict = await makeTempRepo({
+        'package.json': JSON.stringify({ name: 'root-ws', packageManager: 'pnpm@9.0.0' }),
+        'package-lock.json': '{}',
+        'yarn.lock': '# yarn\n',
+        'apps/web/package.json': JSON.stringify({ name: 'web' }),
+        'apps/web/README.md': '```bash\npnpm install\n```\n',
+        'apps/api/package.json': JSON.stringify({ name: 'api', packageManager: 'npm@10.0.0' }),
+      });
+      const conflictDisc = await discoverRepository(rootConflict);
+      const conflictRes = await evaluateConfigurationCrossValidation(
+        conflictDisc,
+        await parseRepositoryMetadata(conflictDisc),
+      );
+      // Root itself gets CFG001 warning
+      expect(
+        conflictRes.findings.filter(
+          (f) => f.ruleId === 'CFG001' && f.status === 'warning' && f.file === 'package.json',
+        ),
+      ).toHaveLength(1);
+      // Nested packages without local lockfiles must report root_workspace_conflict (not no_local_evidence)
+      expect(
+        conflictRes.findings.some(
+          (f) =>
+            f.ruleId === 'CFG002' &&
+            f.status === 'not_checked' &&
+            f.evidence.includes('root_workspace_conflicting'),
+        ),
+      ).toBe(true);
+      expect(
+        conflictRes.findings.some(
+          (f) =>
+            f.ruleId === 'CFG001' &&
+            f.status === 'not_checked' &&
+            f.file === 'apps/web/package.json' &&
+            f.evidence.includes('rootState=conflicting'),
+        ),
+      ).toBe(true);
+      expect(
+        conflictRes.findings.some(
+          (f) =>
+            f.ruleId === 'CFG001' &&
+            f.status === 'not_checked' &&
+            f.file === 'apps/api/package.json' &&
+            f.evidence.includes('rootState=conflicting'),
+        ),
+      ).toBe(true);
+      expect(conflictRes.diagnostics.some((d) => d.code === 'AMBIGUOUS_PROJECT_SCOPE')).toBe(true);
+
+      // Unsupported root packageManager (bun@1.1.0)
+      const rootBun = await makeTempRepo({
+        'package.json': JSON.stringify({ name: 'root-bun', packageManager: 'bun@1.1.0' }),
+        'apps/web/package.json': JSON.stringify({ name: 'web' }),
+        'apps/web/README.md': '```bash\nnpm install\n```\n',
+      });
+      const bunDisc = await discoverRepository(rootBun);
+      const bunRes = await evaluateConfigurationCrossValidation(
+        bunDisc,
+        await parseRepositoryMetadata(bunDisc),
+      );
+      expect(
+        bunRes.findings.some(
+          (f) =>
+            f.ruleId === 'CFG002' &&
+            f.status === 'not_checked' &&
+            f.evidence.includes('root_workspace_unsupported'),
+        ),
+      ).toBe(true);
+    });
+
+    it('reports unsupported version constraints through evaluator as not_checked (never false warnings)', async () => {
+      const root = await makeTempRepo({
+        'package.json': JSON.stringify({ name: 'unsup-node', engines: { node: '>=20 && <22' } }),
+        '.nvmrc': '20.0.0-rc.1\n',
+        'composer.json': JSON.stringify({
+          name: 'acme/unsup-php',
+          require: { php: '^8.2@dev' },
+        }),
+        '.php-version': '8.2.0\n',
+      });
+      const disc = await discoverRepository(root);
+      const res = await evaluateConfigurationCrossValidation(
+        disc,
+        await parseRepositoryMetadata(disc),
+      );
+      expect(
+        res.findings.filter((f) => f.category === 'runtime' && f.status === 'warning'),
+      ).toEqual([]);
+      expect(res.findings.some((f) => f.ruleId === 'RNT001' && f.status === 'not_checked')).toBe(
+        true,
+      );
+      expect(res.findings.some((f) => f.ruleId === 'RNT002' && f.status === 'not_checked')).toBe(
+        true,
+      );
+    });
+
+    it('handles CFG003 wrapper discovery completeness, truncation, unreadable, malformed, missing properties, and missing scripts conservatively', async () => {
+      const baseRoot = await makeTempRepo({
+        'pom.xml': '<project></project>',
+      });
+      const baseDisc = await discoverRepository(baseRoot);
+      const baseMeta = await parseRepositoryMetadata(baseDisc);
+
+      const mkWrapperMeta = (
+        status:
+          | 'ok'
+          | 'missing_properties'
+          | 'malformed_properties'
+          | 'unreadable_properties'
+          | 'skipped_due_to_limit',
+        scriptPaths: readonly string[],
+        propertiesPath?: string,
+      ) => ({
+        ...baseMeta,
+        javaWrappers: [
+          {
+            tool: 'maven' as const,
+            directory: '',
+            scriptPaths,
+            ...(propertiesPath !== undefined ? { propertiesPath } : {}),
+            status,
+          },
+        ],
+      });
+
+      // 1. Incomplete discovery with missing properties -> not_checked
+      const incMissingProps = await evaluateConfigurationCrossValidation(
+        { ...baseDisc, complete: false },
+        mkWrapperMeta('missing_properties', ['mvnw']),
+      );
+      expect(incMissingProps.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'not_checked',
+      );
+
+      // 2. UNREADABLE_DIRECTORY affecting .mvn -> not_checked
+      const unreadDirProps = await evaluateConfigurationCrossValidation(
+        {
+          ...baseDisc,
+          complete: true,
+          diagnostics: [{ code: 'UNREADABLE_DIRECTORY', message: 'denied', path: '.mvn' }],
+        },
+        mkWrapperMeta('missing_properties', ['mvnw']),
+      );
+      expect(unreadDirProps.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'not_checked',
+      );
+
+      // 3. Metadata truncation with missing scripts -> not_checked
+      const truncMissingScripts = await evaluateConfigurationCrossValidation(
+        { ...baseDisc, complete: true },
+        {
+          ...mkWrapperMeta('ok', [], '.mvn/wrapper/maven-wrapper.properties'),
+          truncated: true,
+          truncatedReasons: ['max_metadata_files' as const],
+        },
+      );
+      expect(truncMissingScripts.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'not_checked',
+      );
+
+      // 4. skipped_due_to_limit and unreadable_properties -> not_checked
+      const skippedRes = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('skipped_due_to_limit', ['mvnw'], '.mvn/wrapper/maven-wrapper.properties'),
+      );
+      expect(skippedRes.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe('not_checked');
+
+      const unreadablePropsRes = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('unreadable_properties', ['mvnw'], '.mvn/wrapper/maven-wrapper.properties'),
+      );
+      expect(unreadablePropsRes.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'not_checked',
+      );
+
+      // 5. malformed_properties -> definite warning
+      const malformedRes = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('malformed_properties', ['mvnw'], '.mvn/wrapper/maven-wrapper.properties'),
+      );
+      expect(malformedRes.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe('warning');
+
+      // 6. Complete discovery, non-truncated: missing_properties and missing scripts -> warning
+      const completeMissingProps = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('missing_properties', ['mvnw']),
+      );
+      expect(completeMissingProps.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'warning',
+      );
+
+      const completeMissingScripts = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('ok', [], '.mvn/wrapper/maven-wrapper.properties'),
+      );
+      expect(completeMissingScripts.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'warning',
+      );
+
+      // Synthetic skipped_due_to_limit with scriptPaths: [] must still emit not_checked
+      const skippedNoScripts = await evaluateConfigurationCrossValidation(
+        baseDisc,
+        mkWrapperMeta('skipped_due_to_limit', [], '.mvn/wrapper/maven-wrapper.properties'),
+      );
+      expect(skippedNoScripts.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe(
+        'not_checked',
+      );
+
+      // Unrelated UNREADABLE_DIRECTORY does not suppress genuine root missing_properties warning
+      const unrelatedUnread = await evaluateConfigurationCrossValidation(
+        {
+          ...baseDisc,
+          complete: true,
+          diagnostics: [{ code: 'UNREADABLE_DIRECTORY', message: 'denied', path: 'apps/other' }],
+        },
+        mkWrapperMeta('missing_properties', ['mvnw']),
+      );
+      expect(unrelatedUnread.findings.find((f) => f.ruleId === 'CFG003')?.status).toBe('warning');
+    });
+
+    it('reports exact per-document vs total truncation reasons for install commands and runtime mentions independently of commands', async () => {
+      // Per-document install command truncation
+      const perDocRoot = await makeTempRepo({
+        'README.md': '```bash\nnpm install\npnpm install\nyarn install\n```\n',
+      });
+      const perDocDisc = await discoverRepository(perDocRoot);
+      const perDocRes = await evaluateDocumentationConsistency(
+        perDocDisc,
+        await parseRepositoryMetadata(perDocDisc),
+        { limits: { maxCommandsPerDocument: 1, maxTotalCommands: 10 } },
+      );
+      expect(perDocRes.truncatedReasons).toContain('max_commands_per_document');
+      expect(perDocRes.truncatedReasons).not.toContain('max_total_commands');
+
+      // Partially consumed total budget for install commands and runtime mentions -> max_total_commands
+      const totalRoot = await makeTempRepo({
+        'README.md': [
+          'Requires Node.js 20.x.',
+          'Requires Node.js 22.x.',
+          '```bash',
+          'npm install',
+          'pnpm install',
+          '```',
+        ].join('\n'),
+        'CONTRIBUTING.md': [
+          'Requires Node.js 24.x.',
+          'Requires Node.js 26.x.',
+          '```bash',
+          'yarn install',
+          'npm ci',
+          '```',
+        ].join('\n'),
+      });
+      const totalDisc = await discoverRepository(totalRoot);
+      const totalRes = await evaluateDocumentationConsistency(
+        totalDisc,
+        await parseRepositoryMetadata(totalDisc),
+        { limits: { maxCommandsPerDocument: 5, maxTotalCommands: 3 } },
+      );
+      expect(totalRes.truncated).toBe(true);
+      expect(totalRes.truncatedReasons).toContain('max_total_commands');
+      expect(totalRes.truncatedReasons).not.toContain('max_commands_per_document');
+      expect(totalRes.extractedInstallCommands).toHaveLength(3);
+      expect(totalRes.extractedRuntimeMentions).toHaveLength(3);
+
+      // Exhausted commands budget must NOT starve installCommands or runtimeMentions
+      const noStarveRoot = await makeTempRepo({
+        'README.md': [
+          'Requires Node.js 24.x.',
+          '```bash',
+          'npm run a',
+          'npm run b',
+          'npm install',
+          '```',
+        ].join('\n'),
+        'CONTRIBUTING.md': ['Requires Node.js 26.x.', '```bash', 'npm install', '```'].join('\n'),
+      });
+      const noStarveDisc = await discoverRepository(noStarveRoot);
+      const noStarveRes = await evaluateDocumentationConsistency(
+        noStarveDisc,
+        await parseRepositoryMetadata(noStarveDisc),
+        { limits: { maxCommandsPerDocument: 2, maxTotalCommands: 2 } },
+      );
+      expect(noStarveRes.extractedCommands).toHaveLength(2);
+      expect(noStarveRes.extractedInstallCommands).toHaveLength(2);
+      expect(noStarveRes.extractedRuntimeMentions).toHaveLength(2);
+    });
   });
 });

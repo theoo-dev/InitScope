@@ -555,16 +555,28 @@ export async function evaluateDocumentationConsistency(
     }
 
     const remainingCommands = Math.max(0, limits.maxTotalCommands - extractedCommands.length);
+    const remainingInstallCommands = Math.max(
+      0,
+      limits.maxTotalCommands - extractedInstallCommands.length,
+    );
+    const remainingRuntimeMentions = Math.max(
+      0,
+      limits.maxTotalCommands - extractedRuntimeMentions.length,
+    );
     const remainingRefs = Math.max(
       0,
       limits.maxTotalFileReferences - extractedFileReferences.length,
     );
 
     const perDocCommandCap = Math.min(limits.maxCommandsPerDocument, remainingCommands);
+    const perDocInstallCap = Math.min(limits.maxCommandsPerDocument, remainingInstallCommands);
+    const perDocRuntimeCap = Math.min(limits.maxCommandsPerDocument, remainingRuntimeMentions);
     const perDocRefCap = Math.min(limits.maxFileReferencesPerDocument, remainingRefs);
 
     const extracted = extractDocumentationSignals(readResult.content, doc.sourcePath, {
       maxCommands: perDocCommandCap,
+      maxInstallCommands: perDocInstallCap,
+      maxRuntimeMentions: perDocRuntimeCap,
       maxFileReferences: perDocRefCap,
     });
 
@@ -578,6 +590,28 @@ export async function evaluateDocumentationConsistency(
       recordTruncation(
         reason,
         `Documentation command extraction limit (${reason}) reached.`,
+        doc.sourcePath,
+      );
+    }
+    if (extracted.installCommandsTruncated) {
+      const reason: DocumentationTruncationReason =
+        remainingInstallCommands < limits.maxCommandsPerDocument
+          ? 'max_total_commands'
+          : 'max_commands_per_document';
+      recordTruncation(
+        reason,
+        `Documentation install command extraction limit (${reason}) reached.`,
+        doc.sourcePath,
+      );
+    }
+    if (extracted.runtimeMentionsTruncated) {
+      const reason: DocumentationTruncationReason =
+        remainingRuntimeMentions < limits.maxCommandsPerDocument
+          ? 'max_total_commands'
+          : 'max_commands_per_document';
+      recordTruncation(
+        reason,
+        `Documentation runtime mention extraction limit (${reason}) reached.`,
         doc.sourcePath,
       );
     }
@@ -613,42 +647,8 @@ export async function evaluateDocumentationConsistency(
     }
 
     extractedCommands.push(...extracted.commands);
-    if (extracted.installCommandsTruncated) {
-      recordTruncation(
-        'max_commands_per_document',
-        'Documentation install command extraction limit (max_commands_per_document) reached.',
-        doc.sourcePath,
-      );
-    }
-    for (const cmd of extracted.installCommands) {
-      if (extractedInstallCommands.length >= limits.maxTotalCommands) {
-        recordTruncation(
-          'max_total_commands',
-          `Documentation total install command limit (${limits.maxTotalCommands}) reached.`,
-          doc.sourcePath,
-        );
-        break;
-      }
-      extractedInstallCommands.push(cmd);
-    }
-    if (extracted.runtimeMentionsTruncated) {
-      recordTruncation(
-        'max_commands_per_document',
-        'Documentation runtime mention extraction limit (max_commands_per_document) reached.',
-        doc.sourcePath,
-      );
-    }
-    for (const mention of extracted.runtimeMentions) {
-      if (extractedRuntimeMentions.length >= limits.maxTotalCommands) {
-        recordTruncation(
-          'max_total_commands',
-          `Documentation total runtime mention limit (${limits.maxTotalCommands}) reached.`,
-          doc.sourcePath,
-        );
-        break;
-      }
-      extractedRuntimeMentions.push(mention);
-    }
+    extractedInstallCommands.push(...extracted.installCommands);
+    extractedRuntimeMentions.push(...extracted.runtimeMentions);
     extractedFileReferences.push(...extracted.fileReferences);
   }
 

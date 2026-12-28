@@ -138,5 +138,111 @@ describe('configuration version constraint parsing and comparison', () => {
     expect(parseJavaConstraint('${java.version}').supported).toBe(false);
     expect(parseJavaConstraint('17.0').supported).toBe(false);
     expect(parseJavaConstraint('1e1').supported).toBe(false);
+    expect(parseJavaConstraint('0').supported).toBe(false);
+    expect(parseJavaConstraint('100').supported).toBe(false);
+  });
+
+  it('handles contradictory comparators, wildcards, union branches, open/closed boundaries, empty intersections, and large numbers', () => {
+    // Contradictory comparators and discrete empty open interval (>20.0.0 <20.0.1)
+    expect(parseNodeConstraint('>=20 <18').supported).toBe(false);
+    expect(parseNodeConstraint('>20.0.0 <20.0.0').supported).toBe(false);
+    expect(parseNodeConstraint('>=20.0.0 <20.0.0').supported).toBe(false);
+    expect(parseNodeConstraint('>20.0.0 <20.0.1').supported).toBe(false);
+
+    // Wildcards
+    const star = parseNodeConstraint('*');
+    const xWild = parseNodeConstraint('x');
+    const bigX = parseNodeConstraint('X');
+    const node20x = parseNodeConstraint('20.x');
+    const node20Star = parseNodeConstraint('20.*');
+    const node2011x = parseNodeConstraint('20.11.x');
+    const php8Star = parsePhpConstraint('8.*');
+    const php82Star = parsePhpConstraint('8.2.*');
+    expect(
+      star.supported &&
+        xWild.supported &&
+        bigX.supported &&
+        node20x.supported &&
+        node20Star.supported &&
+        node2011x.supported &&
+        php8Star.supported &&
+        php82Star.supported,
+    ).toBe(true);
+    if (
+      star.supported &&
+      node20x.supported &&
+      node2011x.supported &&
+      php8Star.supported &&
+      php82Star.supported
+    ) {
+      expect(rangesIntersect(star.intervals, node20x.intervals)).toBe(true);
+      expect(rangesIntersect(node20x.intervals, node2011x.intervals)).toBe(true);
+      expect(rangesIntersect(php8Star.intervals, php82Star.intervals)).toBe(true);
+    }
+
+    // Union branches and malformed empty union branch
+    const nodeUnion = parseNodeConstraint('^18 || ^20 || ^22');
+    const phpUnion = parsePhpConstraint('^8.1 | ^8.2 | ^8.3');
+    const v22 = parseNodeConstraint('22.1.0');
+    const v19 = parseNodeConstraint('19.0.0');
+    expect(parseNodeConstraint('^20 || ').supported).toBe(false);
+    if (nodeUnion.supported && phpUnion.supported && v22.supported && v19.supported) {
+      expect(rangesIntersect(nodeUnion.intervals, v22.intervals)).toBe(true);
+      expect(rangesIntersect(nodeUnion.intervals, v19.intervals)).toBe(false);
+    }
+
+    // Open vs closed interval boundaries
+    const gte20 = parseNodeConstraint('>=20.0.0');
+    const gt20 = parseNodeConstraint('>20.0.0');
+    const lte20 = parseNodeConstraint('<=20.0.0');
+    const lt20 = parseNodeConstraint('<20.0.0');
+    const eq20 = parseNodeConstraint('20.0.0');
+    const eq2001 = parseNodeConstraint('20.0.1');
+    if (
+      gte20.supported &&
+      gt20.supported &&
+      lte20.supported &&
+      lt20.supported &&
+      eq20.supported &&
+      eq2001.supported
+    ) {
+      expect(rangesIntersect(gte20.intervals, eq20.intervals)).toBe(true);
+      expect(rangesIntersect(gt20.intervals, eq20.intervals)).toBe(false);
+      expect(rangesIntersect(lte20.intervals, eq20.intervals)).toBe(true);
+      expect(rangesIntersect(lt20.intervals, eq20.intervals)).toBe(false);
+      expect(rangesIntersect(gt20.intervals, eq2001.intervals)).toBe(true);
+    }
+
+    // Empty intersections
+    const r20 = parseNodeConstraint('>=20 <21');
+    const r21 = parseNodeConstraint('>=21 <22');
+    const t10 = parseNodeConstraint('~20.10.0');
+    const t11 = parseNodeConstraint('~20.11.0');
+    const p81 = parsePhpConstraint('8.1.x');
+    const p82 = parsePhpConstraint('8.2.x');
+    if (
+      r20.supported &&
+      r21.supported &&
+      t10.supported &&
+      t11.supported &&
+      p81.supported &&
+      p82.supported
+    ) {
+      expect(rangesIntersect(r20.intervals, r21.intervals)).toBe(false);
+      expect(rangesIntersect(t10.intervals, t11.intervals)).toBe(false);
+      expect(rangesIntersect(p81.intervals, p82.intervals)).toBe(false);
+    }
+
+    // Large numeric inputs rejected safely
+    expect(parseNodeConstraint('10000.0.0').supported).toBe(false);
+    expect(parseNodeConstraint('999999999999999999999.0.0').supported).toBe(false);
+    expect(parsePhpConstraint('10000.0.0').supported).toBe(false);
+
+    // Unsupported Composer / SemVer syntax
+    expect(parsePhpConstraint('!=8.2').supported).toBe(false);
+    expect(parsePhpConstraint('^8.2@dev').supported).toBe(false);
+    expect(parsePhpConstraint('dev-main').supported).toBe(false);
+    expect(parseNodeConstraint('20.0.0-rc.1').supported).toBe(false);
+    expect(parseNodeConstraint('>=20 && <22').supported).toBe(false);
   });
 });

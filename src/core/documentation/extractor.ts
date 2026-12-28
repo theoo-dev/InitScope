@@ -426,6 +426,8 @@ const POWERSHELL_PROMPT_PATTERN = /^PS(?:\s+[A-Za-z]:\\[^>]*)?>\s+/;
 
 export interface ExtractDocumentationOptions {
   readonly maxCommands?: number;
+  readonly maxInstallCommands?: number;
+  readonly maxRuntimeMentions?: number;
   readonly maxFileReferences?: number;
 }
 
@@ -1381,6 +1383,8 @@ export function extractDocumentationSignals(
   options: ExtractDocumentationOptions = {},
 ): DocumentExtractionResult {
   const maxCommands = options.maxCommands ?? 100;
+  const maxInstallCommands = options.maxInstallCommands ?? maxCommands;
+  const maxRuntimeMentions = options.maxRuntimeMentions ?? maxCommands;
   const maxFileReferences = options.maxFileReferences ?? 100;
   const docDir = directoryOf(sourcePath);
 
@@ -1415,7 +1419,7 @@ export function extractDocumentationSignals(
   };
 
   const pushInstallCommand = (cmd: ExtractedInstallCommand): void => {
-    if (installCommands.length >= maxCommands) {
+    if (installCommands.length >= maxInstallCommands) {
       installCommandsTruncated = true;
       return;
     }
@@ -1427,7 +1431,7 @@ export function extractDocumentationSignals(
   };
 
   const pushRuntimeMention = (mention: ExtractedDocumentRuntimeMention): void => {
-    if (runtimeMentions.length >= maxCommands) {
+    if (runtimeMentions.length >= maxRuntimeMentions) {
       runtimeMentionsTruncated = true;
       return;
     }

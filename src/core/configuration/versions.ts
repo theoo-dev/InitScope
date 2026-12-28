@@ -292,8 +292,8 @@ function parseSingleComparator(
         };
       }
       return {
-        min: [parsed.major, parsed.minor, parsed.patch],
-        minInclusive: false,
+        min: [parsed.major, parsed.minor, parsed.patch + 1],
+        minInclusive: true,
         max: null,
         maxInclusive: true,
       };

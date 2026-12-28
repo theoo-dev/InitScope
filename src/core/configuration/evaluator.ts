@@ -20,6 +20,7 @@ import type {
 import {
   compareOrdinal,
   directoryOf,
+  isAncestorDirectory,
   isValidRepoRelativePosixPath,
   resolveProjectScope,
   truncateText,
@@ -214,6 +215,26 @@ export async function evaluateConfigurationCrossValidation(
         }),
       );
     }
+  };
+
+  const unreadableDirs = discovery.diagnostics
+    .filter((d) => d.code === 'UNREADABLE_DIRECTORY')
+    .map((d) => {
+      if (d.path === undefined || d.path === '') {
+        return '';
+      }
+      const normalized = d.path
+        .replace(/\\/g, '/')
+        .replace(/^(?:\.\/)+/, '')
+        .replace(/\/+$/, '');
+      return normalized === '.' ? '' : normalized;
+    });
+
+  const isPathAffectedByIncompleteDiscovery = (targetPath: string): boolean => {
+    if (!discovery.complete) {
+      return true;
+    }
+    return unreadableDirs.some((dir) => isAncestorDirectory(dir, targetPath));
   };
 
   if (!discovery.complete) {
@@ -900,7 +921,7 @@ export async function evaluateConfigurationCrossValidation(
       }
     }
 
-    // Check documented Java mentions against effective toolchain and bytecode level
+    // Role-aware comparison of documented Java mentions against toolchain vs bytecode declarations
     const docMentions = javaDocMentionsByDir.get(project.directory.toLowerCase()) ?? [];
     let onlyDocConflict = conflictReasons.length === 0;
     const effectiveBuildMajors = distinctSortedNumbers([
@@ -910,6 +931,8 @@ export async function evaluateConfigurationCrossValidation(
       ...properties,
     ]);
     const docConflictEntries: string[] = [];
+    const docUncertainEntries: string[] = [];
+    const docUnsupportedEntries: string[] = [];
 
     for (const mention of docMentions) {
       const parsedDoc = parseJavaConstraint(mention.rawVersion);
@@ -920,6 +943,7 @@ export async function evaluateConfigurationCrossValidation(
           source: mention.file,
           line: mention.line,
         });
+        docUnsupportedEntries.push(`doc(${mention.file}:${mention.line})="${mention.rawVersion}"`);
         continue;
       }
 
@@ -927,17 +951,47 @@ export async function evaluateConfigurationCrossValidation(
         continue;
       }
 
-      const matchesToolchain = toolchains.some((tc) => {
-        const tcRange = parseJavaConstraint(String(tc));
-        return tcRange.supported && rangesIntersect(parsedDoc.intervals, tcRange.intervals);
-      });
       const matchesBytecode = effectiveBuildMajors.some((m) => {
         const mRange = parseJavaConstraint(String(m));
         return mRange.supported && rangesIntersect(parsedDoc.intervals, mRange.intervals);
       });
 
-      if (!matchesToolchain && !matchesBytecode) {
+      if (toolchains.length > 0) {
+        const matchesToolchain = toolchains.some((tc) => {
+          const tcRange = parseJavaConstraint(String(tc));
+          return tcRange.supported && rangesIntersect(parsedDoc.intervals, tcRange.intervals);
+        });
+        if (!matchesToolchain) {
+          if (matchesBytecode) {
+            // Doc matches bytecode target/source/release while JDK toolchain differs: role is ambiguous.
+            docUncertainEntries.push(
+              `doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`,
+            );
+          } else {
+            docConflictEntries.push(
+              `doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`,
+            );
+          }
+        }
+        continue;
+      }
+
+      // No JDK toolchain declared: compare against bytecode target/source/release/property conservatively.
+      if (matchesBytecode) {
+        continue;
+      }
+
+      const maxRequiredBytecode = Math.max(...effectiveBuildMajors);
+      const minRequiredRange = {
+        min: [maxRequiredBytecode, 0, 0] as const,
+        minInclusive: true,
+        max: null,
+        maxInclusive: true,
+      };
+      if (!rangesIntersect(parsedDoc.intervals, [minRequiredRange])) {
         docConflictEntries.push(`doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`);
+      } else {
+        docUncertainEntries.push(`doc(${mention.file}:${mention.line})="${parsedDoc.normalized}"`);
       }
     }
 
@@ -951,6 +1005,46 @@ export async function evaluateConfigurationCrossValidation(
       );
     } else {
       onlyDocConflict = false;
+    }
+
+    if (docUnsupportedEntries.length > 0) {
+      pushFinding(
+        makeFinding({
+          ruleId: 'RNT003',
+          category: 'runtime',
+          status: 'not_checked',
+          severity: 'info',
+          title: 'Documented Java version syntax could not be normalized',
+          message: `One or more documented Java version mentions (${docUnsupportedEntries.join(', ')}) use unsupported syntax and were not compared against "${project.sourcePath}".`,
+          evidence: `ecosystem=java; manifest=${project.sourcePath}; unsupported=${docUnsupportedEntries.join(', ')}`,
+          file: project.sourcePath,
+          recommendation:
+            'Use a standard Java major version expression (for example "Java 17", "Java 21+", or "Java 21 or newer") if automated comparison is desired.',
+          confidence: 'low',
+        }),
+      );
+    }
+
+    if (docUncertainEntries.length > 0) {
+      const roleDesc =
+        toolchains.length > 0
+          ? `match declared bytecode level(s) (${effectiveBuildMajors.join('/')}) while the declared JDK toolchain is (${toolchains.join('/')})`
+          : `allow versions newer than the declared bytecode level(s) (${effectiveBuildMajors.join('/')}) with no JDK toolchain declared`;
+      pushFinding(
+        makeFinding({
+          ruleId: 'RNT003',
+          category: 'runtime',
+          status: 'not_checked',
+          severity: 'info',
+          title: 'Documented Java version could not be mapped to a single semantic role',
+          message: `Documented Java requirement(s) (${docUncertainEntries.join(', ')}) ${roleDesc} in "${project.sourcePath}". Because runtime, toolchain, and bytecode target roles can legitimately differ, this is not treated as a definite conflict.`,
+          evidence: `ecosystem=java; manifest=${project.sourcePath}; bytecode=${effectiveBuildMajors.join('/') || 'none'}; toolchain=${toolchains.join('/') || 'none'}; doc=${docUncertainEntries.join(', ')}`,
+          file: project.sourcePath,
+          recommendation:
+            'Clarify in documentation whether the stated Java version refers to the build JDK toolchain or the runtime/bytecode target.',
+          confidence: 'low',
+        }),
+      );
     }
 
     if (conflictReasons.length > 0) {
@@ -1005,24 +1099,54 @@ export async function evaluateConfigurationCrossValidation(
   // =========================================================================
   // 2A. Package manager metadata & lockfile consistency (CFG001)
   // =========================================================================
+  type RootWorkspaceState =
+    | { readonly kind: 'none' }
+    | { readonly kind: 'single'; readonly manager: SupportedPackageManager }
+    | { readonly kind: 'conflicting'; readonly summary: string }
+    | { readonly kind: 'unsupported'; readonly raw: string; readonly summary: string };
+
   const rootNodeProject = metadata.nodeProjects.find((p) => p.directory === '');
   const rootLockfiles = metadata.nodeLockfiles.filter((l) => l.directory === '');
   const rootLockManagers = [...new Set(rootLockfiles.map(normalizeLockfileManager))].sort(
     compareOrdinal,
   );
+  const rootPmDecl = rootNodeProject?.valid ? rootNodeProject.packageManager : undefined;
   const rootDeclaredPm =
-    rootNodeProject?.valid &&
-    rootNodeProject.packageManager?.resolved &&
-    isSupportedPackageManager(rootNodeProject.packageManager.name)
-      ? rootNodeProject.packageManager.name
+    rootPmDecl?.resolved && isSupportedPackageManager(rootPmDecl.name)
+      ? rootPmDecl.name
       : undefined;
-  const rootWorkspaceManager: SupportedPackageManager | undefined =
+  const rootHasUnsupportedPm =
+    rootPmDecl !== undefined &&
+    (!rootPmDecl.resolved || !isSupportedPackageManager(rootPmDecl.name));
+
+  let rootWorkspaceState: RootWorkspaceState;
+  if (rootLockManagers.length > 1) {
+    rootWorkspaceState = {
+      kind: 'conflicting',
+      summary: `lockfiles=[${rootLockfiles.map((l) => l.sourcePath).join(',')}]`,
+    };
+  } else if (
+    rootDeclaredPm !== undefined &&
     rootLockManagers.length === 1 &&
-    (rootDeclaredPm === undefined || rootDeclaredPm === rootLockManagers[0])
-      ? rootLockManagers[0]
-      : rootLockManagers.length === 0
-        ? rootDeclaredPm
-        : undefined;
+    rootLockManagers[0] !== rootDeclaredPm
+  ) {
+    rootWorkspaceState = {
+      kind: 'conflicting',
+      summary: `packageManager="${rootDeclaredPm}" vs ${rootLockfiles[0]?.sourcePath ?? ''}`,
+    };
+  } else if (rootHasUnsupportedPm && rootPmDecl !== undefined) {
+    rootWorkspaceState = {
+      kind: 'unsupported',
+      raw: rootPmDecl.raw,
+      summary: `packageManager="${rootPmDecl.raw}"${rootLockManagers.length === 1 ? ` with lockfile=[${rootLockfiles[0]?.sourcePath ?? ''}]` : ''}`,
+    };
+  } else if (rootLockManagers.length === 1 && rootLockManagers[0] !== undefined) {
+    rootWorkspaceState = { kind: 'single', manager: rootLockManagers[0] };
+  } else if (rootDeclaredPm !== undefined) {
+    rootWorkspaceState = { kind: 'single', manager: rootDeclaredPm };
+  } else {
+    rootWorkspaceState = { kind: 'none' };
+  }
 
   const checkedLockfileDirs = new Set<string>();
   for (const project of metadata.nodeProjects) {
@@ -1098,34 +1222,55 @@ export async function evaluateConfigurationCrossValidation(
       continue;
     }
 
-    // Workspace check: nested package with NO local lockfile whose packageManager contradicts single root workspace manager
-    if (
-      project.directory !== '' &&
-      localManagers.length === 0 &&
-      declaredPm !== undefined &&
-      rootWorkspaceManager !== undefined &&
-      declaredPm !== rootWorkspaceManager
-    ) {
-      recordDiagnostic({
-        code: 'AMBIGUOUS_PROJECT_SCOPE',
-        message: `Nested package "${project.sourcePath}" declares packageManager="${declaredPm}", which differs from root workspace manager "${rootWorkspaceManager}".`,
-        source: project.sourcePath,
-      });
-      pushFinding(
-        makeFinding({
-          ruleId: 'CFG001',
-          category: 'configuration',
-          status: 'not_checked',
-          severity: 'info',
-          title: 'Nested packageManager differs from root workspace evidence',
-          message: `Nested package "${project.sourcePath}" declares packageManager="${declaredPm}" without a local lockfile, while the repository root indicates "${rootWorkspaceManager}".`,
-          evidence: `manifest=${project.sourcePath}; declared=${declaredPm}; rootWorkspace=${rootWorkspaceManager}`,
-          file: project.sourcePath,
-          recommendation:
-            'Confirm whether this nested package is intentionally standalone or part of the root workspace.',
-          confidence: 'low',
-        }),
-      );
+    // Workspace check: nested package with NO local lockfile against root workspace state
+    if (project.directory !== '' && localManagers.length === 0) {
+      if (rootWorkspaceState.kind === 'conflicting' || rootWorkspaceState.kind === 'unsupported') {
+        recordDiagnostic({
+          code: 'AMBIGUOUS_PROJECT_SCOPE',
+          message: `Nested package "${project.sourcePath}" has no local lockfile and repository root workspace evidence is ${rootWorkspaceState.kind} (${rootWorkspaceState.summary}).`,
+          source: project.sourcePath,
+        });
+        pushFinding(
+          makeFinding({
+            ruleId: 'CFG001',
+            category: 'configuration',
+            status: 'not_checked',
+            severity: 'info',
+            title: `Nested package relies on ${rootWorkspaceState.kind} root workspace evidence`,
+            message: `Nested package "${project.sourcePath}" has no local lockfile, and repository root package-manager evidence is ${rootWorkspaceState.kind} (${rootWorkspaceState.summary}), so workspace inheritance cannot be verified reliably.`,
+            evidence: `manifest=${project.sourcePath}; declared=${declaredPm ?? 'none'}; rootState=${rootWorkspaceState.kind}; ${rootWorkspaceState.summary}`,
+            file: project.sourcePath,
+            recommendation:
+              'Resolve the conflicting or unsupported root package-manager declaration or lockfiles.',
+            confidence: 'low',
+          }),
+        );
+      } else if (
+        rootWorkspaceState.kind === 'single' &&
+        declaredPm !== undefined &&
+        declaredPm !== rootWorkspaceState.manager
+      ) {
+        recordDiagnostic({
+          code: 'AMBIGUOUS_PROJECT_SCOPE',
+          message: `Nested package "${project.sourcePath}" declares packageManager="${declaredPm}", which differs from root workspace manager "${rootWorkspaceState.manager}".`,
+          source: project.sourcePath,
+        });
+        pushFinding(
+          makeFinding({
+            ruleId: 'CFG001',
+            category: 'configuration',
+            status: 'not_checked',
+            severity: 'info',
+            title: 'Nested packageManager differs from root workspace evidence',
+            message: `Nested package "${project.sourcePath}" declares packageManager="${declaredPm}" without a local lockfile, while the repository root indicates "${rootWorkspaceState.manager}".`,
+            evidence: `manifest=${project.sourcePath}; declared=${declaredPm}; rootWorkspace=${rootWorkspaceState.manager}`,
+            file: project.sourcePath,
+            recommendation:
+              'Confirm whether this nested package is intentionally standalone or part of the root workspace.',
+            confidence: 'low',
+          }),
+        );
+      }
     }
   }
 
@@ -1201,6 +1346,14 @@ export async function evaluateConfigurationCrossValidation(
       allProjectDirsLower,
     );
     if (scope.status !== 'matched') {
+      if (scope.status === 'ambiguous') {
+        recordDiagnostic({
+          code: 'AMBIGUOUS_PROJECT_SCOPE',
+          message: `Documented "${cmd.manager}" install command in "${cmd.file}" cannot be mapped unambiguously to a single package.json.`,
+          source: cmd.file,
+          line: cmd.line,
+        });
+      }
       pushFinding(
         makeFinding({
           ruleId: 'CFG002',
@@ -1234,12 +1387,12 @@ export async function evaluateConfigurationCrossValidation(
         : undefined;
 
     if (localLockManagers.length === 0 && localPm === undefined) {
-      // Nested package with no local evidence: check single root workspace manager conservatively
-      if (project.directory !== '' && rootWorkspaceManager !== undefined) {
-        if (rootWorkspaceManager !== cmd.manager) {
+      // Nested package with no local evidence: preserve distinction between absent, single, conflicting, and unsupported root state.
+      if (project.directory !== '' && rootWorkspaceState.kind === 'single') {
+        if (rootWorkspaceState.manager !== cmd.manager) {
           recordDiagnostic({
             code: 'AMBIGUOUS_PROJECT_SCOPE',
-            message: `Documented install command "${cmd.manager}" in "${cmd.file}" differs from root workspace manager "${rootWorkspaceManager}".`,
+            message: `Documented install command "${cmd.manager}" in "${cmd.file}" differs from root workspace manager "${rootWorkspaceState.manager}".`,
             source: cmd.file,
             line: cmd.line,
           });
@@ -1250,8 +1403,8 @@ export async function evaluateConfigurationCrossValidation(
               status: 'not_checked',
               severity: 'info',
               title: 'Documented install command differs from root workspace manager',
-              message: `Documentation in "${cmd.file}" uses "${cmd.manager}", while the repository root workspace indicates "${rootWorkspaceManager}" and "${project.sourcePath}" has no local lockfile or packageManager.`,
-              evidence: `docManager=${cmd.manager}; rootWorkspace=${rootWorkspaceManager}; manifest=${project.sourcePath}`,
+              message: `Documentation in "${cmd.file}" uses "${cmd.manager}", while the repository root workspace indicates "${rootWorkspaceState.manager}" and "${project.sourcePath}" has no local lockfile or packageManager.`,
+              evidence: `docManager=${cmd.manager}; rootWorkspace=${rootWorkspaceState.manager}; manifest=${project.sourcePath}`,
               file: cmd.file,
               line: cmd.line,
               recommendation:
@@ -1260,6 +1413,32 @@ export async function evaluateConfigurationCrossValidation(
             }),
           );
         }
+      } else if (
+        project.directory !== '' &&
+        (rootWorkspaceState.kind === 'conflicting' || rootWorkspaceState.kind === 'unsupported')
+      ) {
+        recordDiagnostic({
+          code: 'AMBIGUOUS_PROJECT_SCOPE',
+          message: `Documented install command "${cmd.manager}" in "${cmd.file}" cannot be validated because root workspace evidence is ${rootWorkspaceState.kind} (${rootWorkspaceState.summary}).`,
+          source: cmd.file,
+          line: cmd.line,
+        });
+        pushFinding(
+          makeFinding({
+            ruleId: 'CFG002',
+            category: 'configuration',
+            status: 'not_checked',
+            severity: 'info',
+            title: `Documented install command relies on ${rootWorkspaceState.kind} root workspace evidence`,
+            message: `Documentation in "${cmd.file}" uses "${cmd.manager}", and "${project.sourcePath}" has no local lockfile or packageManager, while repository root evidence is ${rootWorkspaceState.kind} (${rootWorkspaceState.summary}).`,
+            evidence: `docManager=${cmd.manager}; manifest=${project.sourcePath}; reason=root_workspace_${rootWorkspaceState.kind}; ${rootWorkspaceState.summary}`,
+            file: cmd.file,
+            line: cmd.line,
+            recommendation:
+              'Resolve the conflicting or unsupported package-manager evidence at the repository root before verifying nested install instructions.',
+            confidence: 'low',
+          }),
+        );
       } else {
         pushFinding(
           makeFinding({
@@ -1346,18 +1525,30 @@ export async function evaluateConfigurationCrossValidation(
   for (const wrapper of metadata.javaWrappers) {
     const primaryWrapperFile = wrapper.propertiesPath ?? wrapper.scriptPaths[0];
     if (wrapper.status === 'missing_properties' && wrapper.scriptPaths.length > 0) {
+      const propsSuffix =
+        wrapper.tool === 'maven'
+          ? '.mvn/wrapper/maven-wrapper.properties'
+          : 'gradle/wrapper/gradle-wrapper.properties';
+      const expectedPropsPath =
+        wrapper.directory === '' ? propsSuffix : `${wrapper.directory}/${propsSuffix}`;
+      const uncertainAbsence =
+        isPathAffectedByIncompleteDiscovery(expectedPropsPath) || metadata.truncated;
       pushFinding(
         makeFinding({
           ruleId: 'CFG003',
           category: 'configuration',
-          status: discovery.complete ? 'warning' : 'not_checked',
-          severity: discovery.complete ? 'warning' : 'info',
+          status: uncertainAbsence ? 'not_checked' : 'warning',
+          severity: uncertainAbsence ? 'info' : 'warning',
           title: `${wrapper.tool === 'maven' ? 'Maven' : 'Gradle'} wrapper properties file is missing`,
-          message: `Wrapper script(s) (${wrapper.scriptPaths.join(', ')}) exist without the corresponding wrapper properties file.`,
-          evidence: `tool=${wrapper.tool}; status=missing_properties; scripts=[${wrapper.scriptPaths.join(',')}]`,
+          message: uncertainAbsence
+            ? `Wrapper script(s) (${wrapper.scriptPaths.join(', ')}) exist without an observed properties file, but discovery or metadata parsing was incomplete so absence cannot be confirmed.`
+            : `Wrapper script(s) (${wrapper.scriptPaths.join(', ')}) exist without the corresponding wrapper properties file.`,
+          evidence: `tool=${wrapper.tool}; status=missing_properties; scripts=[${wrapper.scriptPaths.join(',')}]${uncertainAbsence ? '; reason=incomplete_analysis' : ''}`,
           ...(primaryWrapperFile !== undefined ? { file: primaryWrapperFile } : {}),
-          recommendation: `Restore the missing ${wrapper.tool} wrapper properties file or regenerate the wrapper.`,
-          confidence: discovery.complete ? 'high' : 'low',
+          recommendation: uncertainAbsence
+            ? 'Re-run with complete discovery and metadata parsing limits to verify wrapper properties presence.'
+            : `Restore the missing ${wrapper.tool} wrapper properties file or regenerate the wrapper.`,
+          confidence: uncertainAbsence ? 'low' : 'high',
         }),
       );
     } else if (wrapper.status === 'malformed_properties') {
@@ -1373,21 +1564,6 @@ export async function evaluateConfigurationCrossValidation(
           ...(primaryWrapperFile !== undefined ? { file: primaryWrapperFile } : {}),
           recommendation: `Fix syntax errors in the ${wrapper.tool} wrapper properties file.`,
           confidence: 'high',
-        }),
-      );
-    } else if (wrapper.propertiesPath !== undefined && wrapper.scriptPaths.length === 0) {
-      pushFinding(
-        makeFinding({
-          ruleId: 'CFG003',
-          category: 'configuration',
-          status: discovery.complete ? 'warning' : 'not_checked',
-          severity: discovery.complete ? 'warning' : 'info',
-          title: `${wrapper.tool === 'maven' ? 'Maven' : 'Gradle'} wrapper scripts are missing`,
-          message: `Wrapper properties file "${wrapper.propertiesPath}" exists without accompanying wrapper scripts.`,
-          evidence: `tool=${wrapper.tool}; status=missing_scripts; properties=${wrapper.propertiesPath}`,
-          file: wrapper.propertiesPath,
-          recommendation: `Restore the ${wrapper.tool} wrapper scripts or remove the orphaned wrapper properties file.`,
-          confidence: discovery.complete ? 'high' : 'low',
         }),
       );
     } else if (
@@ -1408,6 +1584,27 @@ export async function evaluateConfigurationCrossValidation(
           recommendation:
             'Inspect the wrapper properties file manually to ensure it references a valid distribution.',
           confidence: 'low',
+        }),
+      );
+    } else if (wrapper.propertiesPath !== undefined && wrapper.scriptPaths.length === 0) {
+      const uncertainAbsence =
+        isPathAffectedByIncompleteDiscovery(wrapper.directory) || metadata.truncated;
+      pushFinding(
+        makeFinding({
+          ruleId: 'CFG003',
+          category: 'configuration',
+          status: uncertainAbsence ? 'not_checked' : 'warning',
+          severity: uncertainAbsence ? 'info' : 'warning',
+          title: `${wrapper.tool === 'maven' ? 'Maven' : 'Gradle'} wrapper scripts are missing`,
+          message: uncertainAbsence
+            ? `Wrapper properties file "${wrapper.propertiesPath}" exists without observed wrapper scripts, but discovery or metadata parsing was incomplete so absence cannot be confirmed.`
+            : `Wrapper properties file "${wrapper.propertiesPath}" exists without accompanying wrapper scripts.`,
+          evidence: `tool=${wrapper.tool}; status=missing_scripts; properties=${wrapper.propertiesPath}${uncertainAbsence ? '; reason=incomplete_analysis' : ''}`,
+          file: wrapper.propertiesPath,
+          recommendation: uncertainAbsence
+            ? 'Re-run with complete discovery and metadata parsing limits to verify wrapper script presence.'
+            : `Restore the ${wrapper.tool} wrapper scripts or remove the orphaned wrapper properties file.`,
+          confidence: uncertainAbsence ? 'low' : 'high',
         }),
       );
     }
