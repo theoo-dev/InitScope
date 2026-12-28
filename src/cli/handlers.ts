@@ -1,6 +1,14 @@
 import { ConfigError, writeStarterConfigFile, type CliConfigOverrides } from '../config/index.js';
 import { DiscoveryError, type DiscoveryFsAdapter } from '../core/discovery/index.js';
 import {
+  DEFAULT_HISTORY_LIMIT,
+  HistoryError,
+  listHistoryEntries,
+  renderHistoryList,
+  saveHistoryRecord,
+  type HistoryFsAdapter,
+} from '../core/history/index.js';
+import {
   ReportOutputError,
   ReportValidationError,
   renderTerminalReport,
@@ -11,7 +19,7 @@ import {
 } from '../core/reports/index.js';
 import { runRepositoryScan } from '../core/scanner/index.js';
 import { CliError, EXIT_CODES, type ExitCode } from './errors.js';
-import type { ValidatedScanOptions } from './options.js';
+import type { ValidatedHistoryOptions, ValidatedScanOptions } from './options.js';
 import { readPackageVersion } from './version.js';
 
 export interface ScanRequest {
@@ -24,12 +32,30 @@ export interface ScanHandlerContext {
   readonly cwd?: string;
   readonly version?: string;
   readonly stdout?: (chunk: string) => void;
+  readonly stderr?: (chunk: string) => void;
   readonly isTTY?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly terminalWidth?: number;
   readonly now?: () => string;
   readonly fs?: DiscoveryFsAdapter;
   readonly reportOutputFs?: ReportOutputFsAdapter;
+  readonly historyDir?: string;
+  readonly historyFs?: HistoryFsAdapter;
+  readonly historyIdFactory?: () => string;
+}
+
+export interface HistoryRequest {
+  readonly options: ValidatedHistoryOptions;
+}
+
+export interface HistoryHandlerContext {
+  readonly stdout?: (chunk: string) => void;
+  readonly stderr?: (chunk: string) => void;
+  readonly isTTY?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly terminalWidth?: number;
+  readonly historyDir?: string;
+  readonly historyFs?: HistoryFsAdapter;
 }
 
 export interface InitConfigRequest {
@@ -40,13 +66,17 @@ export interface InitConfigRequest {
 export interface CliHandlers {
   readonly scan: (request: ScanRequest, context?: ScanHandlerContext) => Promise<ExitCode>;
   readonly listProfiles: () => Promise<ExitCode>;
-  readonly listHistory: () => Promise<ExitCode>;
+  readonly listHistory: (
+    request?: HistoryRequest,
+    context?: HistoryHandlerContext,
+  ) => Promise<ExitCode>;
   readonly initConfig: (request?: InitConfigRequest) => Promise<ExitCode>;
 }
 
 export const defaultCliHandlers: CliHandlers = {
   async scan(request: ScanRequest, context?: ScanHandlerContext): Promise<ExitCode> {
     const stdout = context?.stdout ?? ((chunk: string) => process.stdout.write(chunk));
+    const stderr = context?.stderr ?? ((chunk: string) => process.stderr.write(chunk));
     const version = context?.version ?? readPackageVersion();
     const cwd = context?.cwd ?? process.cwd();
 
@@ -82,6 +112,28 @@ export const defaultCliHandlers: CliHandlers = {
         });
       }
       throw error;
+    }
+
+    // Record completed canonical reports before optional `--output` export so
+    // an export failure does not prevent persisting a completed scan.
+    // History write failures never corrupt JSON stdout or alter exit codes 0/1.
+    if (!request.options.noHistory) {
+      try {
+        const saveResult = await saveHistoryRecord(scanResult.report, {
+          storageDir: context?.historyDir,
+          env: context?.env,
+          fs: context?.historyFs,
+          idFactory: context?.historyIdFactory,
+          targetRepositoryRoot: scanResult.discovery.canonicalRootPath,
+        });
+        if (!saveResult.saved) {
+          stderr(`Warning: ${saveResult.warning}\n`);
+        }
+      } catch (error) {
+        const message =
+          error instanceof HistoryError ? error.message : 'Unable to save local scan history.';
+        stderr(`Warning: ${message}\n`);
+      }
     }
 
     if (request.options.format === 'json') {
@@ -136,10 +188,47 @@ export const defaultCliHandlers: CliHandlers = {
     });
   },
 
-  async listHistory(): Promise<ExitCode> {
-    throw new CliError('NOT_IMPLEMENTED', 'The "history" command is not yet implemented.', {
-      hint: 'Local scan history will be implemented in a later phase.',
+  async listHistory(request?: HistoryRequest, context?: HistoryHandlerContext): Promise<ExitCode> {
+    const stdout = context?.stdout ?? ((chunk: string) => process.stdout.write(chunk));
+    const stderr = context?.stderr ?? ((chunk: string) => process.stderr.write(chunk));
+    const limit = request?.options.limit ?? DEFAULT_HISTORY_LIMIT;
+
+    let result;
+    try {
+      result = await listHistoryEntries({
+        limit,
+        storageDir: context?.historyDir,
+        env: context?.env,
+        fs: context?.historyFs,
+      });
+    } catch (error) {
+      if (error instanceof HistoryError) {
+        throw new CliError('HISTORY_READ_FAILED', error.message, {
+          hint: error.hint,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const useColor = shouldUseTerminalColor({
+      isTTY: context?.isTTY ?? Boolean(process.stdout.isTTY),
+      env: context?.env ?? process.env,
     });
+    const width = context?.terminalWidth ?? process.stdout.columns;
+    stdout(
+      renderHistoryList(result, {
+        color: useColor,
+        width,
+      }),
+    );
+
+    if (result.skippedCount > 0) {
+      const noun = result.skippedCount === 1 ? 'record' : 'records';
+      stderr(`Warning: Skipped ${result.skippedCount} corrupted or unreadable history ${noun}.\n`);
+    }
+
+    return EXIT_CODES.SUCCESS;
   },
 
   async initConfig(request?: InitConfigRequest): Promise<ExitCode> {

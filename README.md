@@ -14,11 +14,32 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 7 — Documentation Consistency:** `COMPLETE / MERGED`
 - **Phase 8 — Configuration Cross-Validation:** `COMPLETE / MERGED`
 - **Phase 9 — Repository Configuration (`initscope.config.json`):** `COMPLETE / MERGED`
-- **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `IN PROGRESS`
+- **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `COMPLETE / MERGED`
+- **Phase 11 — Local Scan History:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, and status-based exit codes are implemented. Local scan history (Phase 11), HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, and local plaintext scan history (`initscope history`, `--limit`, `--no-history`) are implemented. History comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Local Scan History (Phase 11)
+
+Exported from `src/core/history` and re-exported from `src/index.ts` (independent of Commander.js; zero new dependencies added):
+
+- **Automatic recording:** Every completed CLI scan (`initscope scan [path]`) automatically persists its validated canonical `ScanReport` — both exit code `0` and exit code `1` (threshold exceeded), and even if an optional `--output` file export subsequently fails. Pre-report failures (invalid arguments, path, config, discovery, evaluator, or report validation errors) are not recorded.
+- **Per-scan opt-out (`--no-history`):** `initscope scan [path] --no-history` skips history persistence for that scan without creating the history directory or affecting viewing previously saved history, report generation, or exit codes.
+- **Listing history (`initscope history [--limit <count>]`):** Lists saved scans newest-first by report timestamp (with deterministic ordinal ID tie-breaking). `--limit` defaults to `20` and accepts integers `1` through `100` (invalid values exit `2`). Never triggers a repository scan.
+- **Storage location (never inside the scanned repository):**
+  - Windows: `%LOCALAPPDATA%\InitScope\history\v1` (fallbacks: `%APPDATA%\InitScope\history\v1`, then `<homeDir>\AppData\Local\InitScope\history\v1`).
+  - Non-Windows: absolute `$XDG_STATE_HOME/initscope/history/v1` (fallback: `~/.local/state/initscope/history/v1`).
+  - If the resolved history directory would fall inside the canonical target repository root, persistence is skipped with a warning on stderr without writing into the repository.
+- **Plaintext storage format & permissions:** Each scan is saved as an immutable plaintext JSON file (`<YYYYMMDDTHHMMSSmmmZ>_<uuid>.json`) produced by `serializeScanReport()` with exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600` file and `0o700` directory where supported). Reports are **not encrypted**. The canonical `ScanReport` schema is unchanged (history IDs live in filenames only).
+- **Privacy:** Stored history contains only the existing canonical report fields (safe project name, optional Git branch/commit, profiles, timestamp, summary, and repository-relative findings). Absolute repository/config paths, source contents, and actual `.env` values are never stored or displayed.
+- **Failure, empty, and corrupt-record behavior:**
+  - Missing history directory displays a friendly empty message and exits `0`.
+  - Corrupted, malformed JSON, schema-invalid, symlinked, or oversized records are skipped safely while valid entries remain visible, with a concise count warning on stderr (no raw JSON or absolute paths).
+  - Inaccessible history storage exits `2` with `HISTORY_READ_FAILED`.
+  - A failed history write during `initscope scan` emits a concise warning to stderr, **never** writes into JSON stdout, and preserves the completed scan's exit code (`0` or `1`).
+- **Retention & deferred features:** Old history records are **not** automatically deleted or pruned in this phase. History comparison (`FR-014`), deletion/clear/purge commands, storage-directory CLI/config overrides, and database-backed storage are deferred.
 
 ## Scanning, Reporting, and Exit Codes (Phase 10)
 
@@ -199,7 +220,7 @@ Candidate files are ordered by `(depth, ordinalPath)` before applying budgets; e
 
 - Static, conservative parsing: unresolved Maven parent/external properties, dynamic Gradle expressions, and runtime aliases (`lts/*`) are reported as `DYNAMIC_DECLARATION` rather than guessed.
 - No dependency installation, script execution, wrapper execution, or remote POM/schema fetching.
-- No validation findings yet from later phases: Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
+- At the time of Phase 5, later validation, configuration, reporting, and history features (Phases 8–11) had not yet been added.
 
 ## Repository Fingerprinting and Profile Selection (Phase 4)
 
@@ -269,7 +290,7 @@ Applied before descending into any directory (always matched case-insensitively)
 - `build`
 - `coverage`
 
-InitScope history/output paths are not yet defined (Phase 11 stores local history outside scanned repositories by default). Important project files (`.nvmrc`, `.gitignore`, `.env.example`, `package.json`, `README.md`) remain discoverable.
+Local scan history (Phase 11) is stored outside scanned repositories in the OS user-data directory by default, and explicit `--output` report exports (Phase 10) require a user-supplied path. Important project files (`.nvmrc`, `.gitignore`, `.env.example`, `package.json`, `README.md`) remain discoverable.
 
 ### Structured Discovery Diagnostics
 
@@ -356,14 +377,14 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Available Commands (Current Status)
 
-| Command                        | Current Behavior                                                                                                                                                             |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initscope --help` (`-h`)      | Displays top-level help and exits `0`                                                                                                                                        |
-| `initscope --version` (`-V`)   | Prints the version from `package.json` and exits `0`                                                                                                                         |
-| `initscope scan [path]`        | Runs the read-only scan pipeline, renders terminal or canonical JSON output (stdout or `--output <path>`), and exits `0`, `1`, or `2` based on status-based threshold policy |
-| `initscope profiles list`      | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                              |
-| `initscope history`            | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                              |
-| `initscope config init [path]` | Creates a safe starter `initscope.config.json` in `path` (or cwd) without overwriting existing files (`CONFIG_ALREADY_EXISTS`, exit `2`)                                     |
+| Command                               | Current Behavior                                                                                                                                                             |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initscope --help` (`-h`)             | Displays top-level help and exits `0`                                                                                                                                        |
+| `initscope --version` (`-V`)          | Prints the version from `package.json` and exits `0`                                                                                                                         |
+| `initscope scan [path]`               | Runs the read-only scan pipeline, renders terminal or canonical JSON output (stdout or `--output <path>`), and exits `0`, `1`, or `2` based on status-based threshold policy |
+| `initscope profiles list`             | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                              |
+| `initscope history [--limit <count>]` | Lists recent locally saved scan reports newest-first (default `20`, range `1`–`100`) and exits `0` (`2` on invalid args or inaccessible storage)                             |
+| `initscope config init [path]`        | Creates a safe starter `initscope.config.json` in `path` (or cwd) without overwriting existing files (`CONFIG_ALREADY_EXISTS`, exit `2`)                                     |
 
 ## `scan` Options
 
@@ -374,7 +395,14 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 | `--output <path>`       | File path                                                         | —          | Writes canonical JSON to an explicit file (requires `--format json`; resolved against cwd; refuses to overwrite existing files). |
 | `--config <path>`       | Non-empty path                                                    | —          | Path to explicit `initscope.config.json` inside the target repository root. Cannot be combined with `--no-config`.               |
 | `--no-config`           | Flag                                                              | `false`    | Disables automatic root `initscope.config.json` discovery. Cannot be combined with `--config`.                                   |
+| `--no-history`          | Flag                                                              | `false`    | Disables automatic local scan history recording for this scan without creating the history directory.                            |
 | `--fail-on <threshold>` | `error`, `warning`                                                | `error`    | Overrides configured failure threshold when explicitly supplied. Evaluated against finding `status`, not `severity` alone.       |
+
+## `history` Options
+
+| Option            | Allowed Values    | Default | Notes                                                                             |
+| ----------------- | ----------------- | ------- | --------------------------------------------------------------------------------- |
+| `--limit <count>` | Integer `1`–`100` | `20`    | Maximum number of valid history entries displayed (newest-first, ID tie-breaker). |
 
 ## Exit Codes
 
@@ -387,7 +415,9 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 ## Current Limitations
 
 - Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
-- Local scan history (Phase 11) and `profiles list` are not yet implemented.
+- `initscope profiles list` is not yet implemented.
+- History comparison (FR-014), deletion/cleanup/pruning commands, and database-backed history are deferred.
+- Local history stores plaintext JSON files (not encrypted), protected by filesystem permissions where supported.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
 

@@ -77,6 +77,64 @@ export interface WriteJsonReportResult {
   readonly outputPath: string;
 }
 
+export type WriteWithCleanupResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly writeError: unknown;
+      readonly cleanupFailed: boolean;
+      readonly cleanupError?: unknown;
+    };
+
+/**
+ * Shared internal helper that writes UTF-8 content to an already-opened exclusive
+ * handle, always attempts `close()`, and makes a best-effort `unlink()` on write
+ * failure without masking the original write error.
+ */
+export async function writeHandleWithCleanup(
+  handle: ReportWriteHandle,
+  content: string,
+  filePath: string,
+  unlinkFn: (targetPath: string) => Promise<void>,
+): Promise<WriteWithCleanupResult> {
+  let writeFailed = false;
+  let writeError: unknown;
+  let cleanupFailed = false;
+  let cleanupError: unknown;
+
+  try {
+    await handle.writeFile(content, 'utf8');
+  } catch (error) {
+    writeFailed = true;
+    writeError = error;
+  } finally {
+    try {
+      await handle.close();
+    } catch {
+      // Closing must not mask the original write error or success result.
+    }
+    if (writeFailed) {
+      try {
+        await unlinkFn(filePath);
+      } catch (error) {
+        cleanupFailed = true;
+        cleanupError = error;
+      }
+    }
+  }
+
+  if (writeFailed) {
+    return {
+      ok: false,
+      writeError,
+      cleanupFailed,
+      ...(cleanupFailed ? { cleanupError } : {}),
+    };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Writes a serialized canonical JSON report exclusively to an explicit user-supplied
  * path without overwriting existing files. Makes a best-effort attempt to remove a
@@ -212,41 +270,21 @@ export async function writeJsonReportFile(
     );
   }
 
-  let writeFailed = false;
-  let writeError: unknown;
-  let cleanupFailed = false;
-  let cleanupError: unknown;
-
-  try {
-    await handle.writeFile(serializedJson, 'utf8');
-  } catch (error) {
-    writeFailed = true;
-    writeError = error;
-  } finally {
-    try {
-      await handle.close();
-    } catch {
-      // Closing must not mask the original write error or success result.
-    }
-    if (writeFailed) {
-      try {
-        await fsAdapter.unlink(resolvedPath);
-      } catch (error) {
-        cleanupFailed = true;
-        cleanupError = error;
-      }
-    }
-  }
-
-  if (writeFailed) {
-    if (cleanupFailed) {
+  const writeResult = await writeHandleWithCleanup(
+    handle,
+    serializedJson,
+    resolvedPath,
+    fsAdapter.unlink,
+  );
+  if (!writeResult.ok) {
+    if (writeResult.cleanupFailed) {
       throw new ReportOutputError(
         'OUTPUT_WRITE_FAILED',
         `Failed while writing report output file: "${resolvedPath}". Cleanup of the partial file also failed, so a partial output file may remain.`,
         {
           hint: 'Check available disk space and write permissions, and inspect or remove any partial output file manually.',
-          cause: writeError,
-          cleanupCause: cleanupError,
+          cause: writeResult.writeError,
+          cleanupCause: writeResult.cleanupError,
           partialFileMayRemain: true,
         },
       );
@@ -257,7 +295,7 @@ export async function writeJsonReportFile(
       `Failed while writing report output file: "${resolvedPath}".`,
       {
         hint: 'Check available disk space and write permissions.',
-        cause: writeError,
+        cause: writeResult.writeError,
       },
     );
   }
