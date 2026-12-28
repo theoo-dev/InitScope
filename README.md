@@ -15,11 +15,29 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 8 — Configuration Cross-Validation:** `COMPLETE / MERGED`
 - **Phase 9 — Repository Configuration (`initscope.config.json`):** `COMPLETE / MERGED`
 - **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `COMPLETE / MERGED`
-- **Phase 11 — Local Scan History:** `IN PROGRESS`
+- **Phase 11 — Local Scan History:** `COMPLETE / MERGED`
+- **Phase 12 — Windows Integration Hardening and npm Alpha:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, and local plaintext scan history (`initscope history`, `--limit`, `--no-history`) are implemented. History comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), and hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). History comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Supported Platform, Ecosystems, and Alpha Packaging (Phase 12)
+
+- **Supported operating system:** **Windows** only for the initial alpha candidate (`windows-latest` CI matrix). Linux and macOS are **not yet supported** (Linux compatibility is deferred to Phase 16).
+- **Supported Node.js runtimes:** `24.x` and `26.x` (`"engines": { "node": "^24.0.0 || ^26.0.0" }`); Node.js `26` is the primary development runtime.
+- **Alpha release-candidate status (not published):** `package.json` intentionally retains `"private": true`, provisional `"name": "initscope"`, and `"version": "0.0.0"` until the project owner explicitly approves the package name, publishing owner, and version. Do **not** assume `npm install -g initscope` is available from the public npm registry.
+- **Runtime package contents (`files` allowlist):** Only `dist/**/*.js`, `dist/**/*.d.ts`, `schemas/report.schema.json`, `schemas/config.schema.json`, plus npm-standard `package.json`, `README.md`, and `LICENSE`. Tests, `src/`, fixtures, source maps, `.github/`, `docs/`, `examples/`, and dev configs are excluded. `prepack` runs `npm run build` automatically.
+- **Safety & offline guarantees:**
+  - Scanning is **static and read-only** and never modifies the scanned repository.
+  - InitScope **never executes** target-repository scripts, package managers, build tools, wrappers, or Docker commands.
+  - **No network access is required for scanning** after installation (dependency installation may require registry access).
+- **Supported ecosystems & key file patterns:**
+  - **Node.js / JS / TS:** `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `.nvmrc`, `.node-version`, `.env.example`/`.sample`/`.template`, JS/TS source env references (`process.env.*`).
+  - **PHP:** `composer.json`, `composer.lock`, `.php-version`, PHP source env references (`getenv`, `$_ENV`, `$_SERVER`).
+  - **Java:** `pom.xml`, `build.gradle`, `build.gradle.kts`, Maven/Gradle wrapper scripts and `.properties`, Java source env references (`System.getenv`).
+  - **Documentation:** `README`/`CONTRIBUTING` (extensionless, `.md`, `.markdown`) for command, file-reference, and runtime-version checks.
+  - **Docker (presence-only):** `Dockerfile` / Compose files are detected as fingerprint signals only; relationship validation is deferred under FR-009.
 
 ## Local Scan History (Phase 11)
 
@@ -75,7 +93,7 @@ Exported from `src/config` and re-exported from `src/index.ts` (independent of C
 - **Starter template (`initscope config init [path]`):** writes a safe, schema-valid starter `initscope.config.json` atomically (`O_CREAT | O_EXCL`) and refuses to overwrite an existing file (`CONFIG_ALREADY_EXISTS`, exit `2`).
 - **Integration helpers:** `buildDiscoveryOptionsFromConfig`, `buildProfileSelectionOptionsFromConfig`, `buildEnvironmentOptionsFromConfig`, `buildConfigurationCrossValidationOptionsFromConfig`, and `getEnabledAnalysisChecks` wire config into Phases 3–8 without duplicating evaluators.
 - **Safety & errors:** uses Phase 3 `readBoundedUtf8File` (default max 64 KiB, hard cap 1 MiB), rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), rejects unknown properties and unsupported versions rather than silently ignoring them, and never echoes raw config file contents or absolute local paths in errors or `configFile`.
-- **Limitations:** Docker/Compose config toggles (`FR-009`) and HTML report options (`FR-012`) are deferred. CLI scanning itself (`initscope scan [path]`) validates config and target directory, then still returns `NOT_IMPLEMENTED` until Phase 10.
+- **Limitations:** Docker/Compose config toggles (`FR-009`) and HTML report options (`FR-012`) are deferred. (At the time of Phase 9, `initscope scan [path]` did not yet run the full scan pipeline; Phase 10 wired full scanning and reporting.)
 
 ## Configuration Cross-Validation (Phase 8)
 
@@ -269,7 +287,7 @@ Exported from `src/core/fingerprint` and re-exported from `src/index.ts` (purely
 
 - **Inventory-only fingerprinting (proposed Phase 5 refinement for owner approval):** Phase 4 does not parse manifest contents (`package.json` `exports`/`main`/`bin`/`private`, `composer.json` `type`, `pom.xml` packaging, runtime versions, scripts, or dependencies). Repositories that contain only a manifest and source files cannot be reliably distinguished as reusable library vs. deployable application from filenames alone; refining `projectClassification` with parsed manifest metadata is deferred to Phase 5 pending owner approval.
 - Dockerfile/Compose relationship checks and the `containerized` profile remain deferred (FR-009).
-- `initscope scan [path]` remains `NOT_IMPLEMENTED` (CLI integration belongs to a later phase).
+- _(At the time of Phase 4, `initscope scan [path]` had not yet been wired to the full scan pipeline; Phase 10 implemented full scanning and reporting.)_
 
 ## Safe Repository Discovery and File Inventory (Phase 3)
 
@@ -352,7 +370,7 @@ Safe template files (`.env.example`, `.env.sample`, `.env.template`) are **not**
 
 ## Initial Runtime Requirements
 
-- **Operating System:** Windows (initial target platform; Linux support is planned for a later phase)
+- **Operating System:** Windows (initial target platform; Linux compatibility is planned for Phase 16)
 - **Node.js:** `24.x` or `26.x` (`^24.0.0 || ^26.0.0`); Node.js `26` is the primary development runtime
 - **Package Manager:** `npm` (with committed `package-lock.json`)
 - **External Services:** None required (no database server, Docker, or `.env` file is needed for development)
@@ -361,6 +379,42 @@ Safe template files (`.env.example`, `.env.sample`, `.env.template`) are **not**
 
 ```powershell
 npm ci
+```
+
+## Installing and Testing the Alpha Release Candidate (Local Tarball)
+
+> **Not yet published:** InitScope is currently `"private": true` (`initscope@0.0.0`). Build and test the package from a local tarball rather than installing from the public npm registry.
+
+```powershell
+# 1. Inspect package contents without writing a tarball
+npm pack --dry-run
+
+# 2. Generate a local release-candidate tarball (runs prepack -> npm run build)
+npm pack --pack-destination "$env:TEMP\initscope-pack"
+
+# 3a. Local install into a consumer project (creates initscope.cmd & initscope.ps1 shims)
+npm install --no-audit --no-fund "$env:TEMP\initscope-pack\initscope-0.0.0.tgz"
+.\node_modules\.bin\initscope.cmd --version
+
+# 3b. Global install into an isolated prefix (does not alter your existing global npm prefix)
+npm install --global --prefix "$env:TEMP\initscope-global" --no-audit --no-fund "$env:TEMP\initscope-pack\initscope-0.0.0.tgz"
+& "$env:TEMP\initscope-global\initscope.cmd" --version
+
+# 3c. Run directly via npm exec using the local tarball (installs initscope from the local tarball; runtime dependencies may still require cache or registry access)
+npm exec --yes --package="$env:TEMP\initscope-pack\initscope-0.0.0.tgz" -- initscope --version
+```
+
+### Representative CLI Examples
+
+```powershell
+initscope --help
+initscope --version
+initscope scan .
+initscope scan "C:\path\to\my repo" --format json
+initscope scan . --format json --output .\report.json
+initscope scan . --no-history --fail-on warning
+initscope history --limit 10
+initscope config init .
 ```
 
 ## Invoking the CLI (Development)
@@ -415,11 +469,14 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 ## Current Limitations
 
 - Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
+- **Windows shim/encoding note:** `initscope.cmd` and `initscope.ps1` shims work on Windows; when passing non-ASCII repository paths through legacy `cmd.exe`, ensure a UTF-8 codepage (`chcp 65001`) or invoke via PowerShell or `node <path>\dist\cli\bin.js`.
+- **External real-world repository validation:** Automated verification runs against in-repository fixture repositories; scanning external third-party repositories remains pending explicit owner permission.
+- **Alpha packaging:** Public npm publishing, dist-tags, and GitHub Releases are withheld until the owner approves the final package name, scope/owner, and version (`private: true` remains enabled).
 - `initscope profiles list` is not yet implemented.
 - History comparison (FR-014), deletion/cleanup/pruning commands, and database-backed history are deferred.
 - Local history stores plaintext JSON files (not encrypted), protected by filesystem permissions where supported.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
-- Linux support is deferred to the late-cycle compatibility phase.
+- Linux and macOS support are not yet implemented (Linux compatibility is planned for Phase 16).
 
 ## Available Development Commands
 
@@ -432,7 +489,9 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 | `npm run format`       | Format project files with Prettier                                            |
 | `npm run typecheck`    | Run TypeScript strict type checking (`tsc --noEmit`)                          |
 | `npm run test:unit`    | Run Vitest unit tests (`tests/unit`)                                          |
-| `npm test`             | Run the full Vitest test suite                                                |
+| `npm test`             | Run the full Vitest unit, integration, and built-API test suite (offline)     |
+| `npm run test:package` | Pack a tarball and test clean local/global/`npm exec` installs and shims      |
+| `npm pack --dry-run`   | Preview the exact files included in the release-candidate tarball             |
 | `npm run clean`        | Remove the generated `dist/` directory                                        |
 
 ## License
