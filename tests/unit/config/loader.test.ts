@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -334,11 +334,12 @@ describe('loadRepositoryConfig', () => {
       }),
     ).rejects.toMatchObject({ code: 'CONFIG_UNREADABLE' });
 
+    const canonicalRoot = await realpath(tempRoot);
     const escapeFs: DiscoveryFsAdapter = {
       ...defaultDiscoveryFs,
       realpath: async (p) => {
-        if (p === path.join(root, CONFIG_FILENAME)) {
-          return path.resolve(root, '..', 'escaped.json');
+        if (p.toLowerCase() === path.join(canonicalRoot, CONFIG_FILENAME).toLowerCase()) {
+          return path.resolve(canonicalRoot, '..', 'escaped.json');
         }
         return defaultDiscoveryFs.realpath(p);
       },
@@ -350,6 +351,32 @@ describe('loadRepositoryConfig', () => {
         fs: escapeFs,
       }),
     ).rejects.toMatchObject({ code: 'CONFIG_PATH_OUTSIDE_ROOT' });
+
+    // Synthetic Windows 8.3 short-path alias (e.g. RUNNER~1 -> runneradmin) resolving inside root
+    const shortParent = path.resolve(canonicalRoot, '..', 'SHORT~1');
+    const shortConfigFile = path.join(shortParent, 'sub', CONFIG_FILENAME);
+    await writeFile(
+      path.join(canonicalRoot, CONFIG_FILENAME),
+      JSON.stringify({ version: 1, profile: 'generic' }),
+      'utf8',
+    );
+    const shortPathFs: DiscoveryFsAdapter = {
+      ...defaultDiscoveryFs,
+      realpath: async (p) => {
+        if (p.toLowerCase() === path.join(shortParent, 'sub').toLowerCase()) {
+          return canonicalRoot;
+        }
+        return defaultDiscoveryFs.realpath(p);
+      },
+    };
+    const shortResolved = await loadRepositoryConfig({
+      targetPath: root,
+      configPath: shortConfigFile,
+      fs: shortPathFs,
+    });
+    expect(shortResolved.source).toBe('explicit');
+    expect(shortResolved.configFile).toBe(CONFIG_FILENAME);
+    expect(shortResolved.config.profile).toBe('generic');
 
     expect(MAX_CONFIG_FILE_SIZE_BYTES).toBe(65_536);
   });

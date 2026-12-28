@@ -345,6 +345,43 @@ function parseAndValidateConfigText(
   };
 }
 
+async function resolveExplicitConfigAbsPath(
+  fs: DiscoveryFsAdapter,
+  canonicalRootPath: string,
+  rawConfigPath: string,
+): Promise<string> {
+  const resolvedAbs = path.resolve(canonicalRootPath, rawConfigPath);
+  if (isPathWithinRoot(canonicalRootPath, resolvedAbs) || !path.isAbsolute(rawConfigPath)) {
+    return resolvedAbs;
+  }
+
+  // Windows 8.3 short paths (e.g. `RUNNER~1` vs `runneradmin`) can make an absolute path
+  // inside the repo differ lexically from `canonicalRootPath` prior to realpath expansion.
+  try {
+    const parentReal = await fs.realpath(path.dirname(resolvedAbs));
+    const withRealParent = path.join(parentReal, path.basename(resolvedAbs));
+    if (isPathWithinRoot(canonicalRootPath, withRealParent)) {
+      return withRealParent;
+    }
+  } catch {
+    // Fall through to non-symlink self-realpath check / outside-root rejection.
+  }
+
+  try {
+    const lstats = await fs.lstat(resolvedAbs);
+    if (!lstats.isSymbolicLink()) {
+      const selfReal = await fs.realpath(resolvedAbs);
+      if (isPathWithinRoot(canonicalRootPath, selfReal)) {
+        return selfReal;
+      }
+    }
+  } catch {
+    // Fall through to outside-root rejection.
+  }
+
+  return resolvedAbs;
+}
+
 /**
  * Discovers, safely reads, validates, and merges optional `initscope.config.json`
  * using the strict precedence:
@@ -408,7 +445,7 @@ export async function loadRepositoryConfig(
       );
     }
 
-    const resolvedAbs = path.resolve(canonicalRootPath, rawConfigPath);
+    const resolvedAbs = await resolveExplicitConfigAbsPath(fs, canonicalRootPath, rawConfigPath);
     if (!isPathWithinRoot(canonicalRootPath, resolvedAbs)) {
       throw new ConfigError(
         'CONFIG_PATH_OUTSIDE_ROOT',
