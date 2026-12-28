@@ -17,3 +17,4 @@ export * from './core/reports/index.js';
 export * from './core/discovery/index.js';
 export * from './core/fingerprint/index.js';
 export * from './parsers/index.js';
+export * from './core/environment/index.js';
