@@ -57,6 +57,22 @@ Reserved namespaces **must not** be emitted in canonical v1.0 reports until thei
 | `DOC004` | `documentation` | `warning`        | `stable`      | Recognizable setup or configuration file reference is missing from the discovered repository inventory.                                        |
 | `DOC005` | `documentation` | `info`           | `heuristic`   | Recognizable command or documentation entry cannot be checked reliably (unsupported syntax, PM conflict, ambiguous scope, or incomplete read). |
 
+### Runtime Consistency (`RNT` — Phase 8)
+
+| Rule ID  | Category  | Default Severity | Support Level | Description                                                                                                                                       |
+| -------- | --------- | ---------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RNT001` | `runtime` | `warning`        | `stable`      | Node.js runtime declarations conflict across `package.json` `engines.node`, `.nvmrc`, `.node-version`, and recognizable documentation.            |
+| `RNT002` | `runtime` | `warning`        | `stable`      | PHP version declarations conflict across `composer.json` `require.php`, `config.platform.php`, `.php-version`, and recognizable documentation.    |
+| `RNT003` | `runtime` | `warning`        | `stable`      | Java runtime or compiler version declarations conflict across Maven/Gradle declarations and recognizable documentation respecting semantic roles. |
+
+### Configuration Cross-Validation (`CFG` — Phase 8)
+
+| Rule ID  | Category        | Default Severity | Support Level | Description                                                                                                                             |
+| -------- | --------------- | ---------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `CFG001` | `configuration` | `warning`        | `stable`      | Node.js `package.json` `packageManager` metadata and lockfiles conflict within the same project scope (workspace layouts respected).    |
+| `CFG002` | `configuration` | `warning`        | `stable`      | Documented package-manager install command conflicts with repository `packageManager` or lockfile evidence (unsupported managers safe). |
+| `CFG003` | `configuration` | `warning`        | `stable`      | Dual Maven and Gradle build files in the same directory or inconsistent Maven/Gradle wrapper script and properties configuration.       |
+
 ## Compatibility Expectations
 
 - Rule IDs are part of InitScope's public compatibility surface (used by canonical JSON reports, CI thresholds, and future historical comparison under FR-014).
