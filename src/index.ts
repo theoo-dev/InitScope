@@ -20,3 +20,4 @@ export * from './parsers/index.js';
 export * from './core/environment/index.js';
 export * from './core/documentation/index.js';
 export * from './core/configuration/index.js';
+export * from './config/index.js';

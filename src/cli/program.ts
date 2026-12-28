@@ -202,12 +202,20 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
 
   let explicitConfigPath: string | undefined;
   let hasNoConfigFlag = false;
+  let hasExplicitProfile = false;
+  let hasExplicitFailOn = false;
 
   scanCommand.on('option:config', (value: string) => {
     explicitConfigPath = value;
   });
   scanCommand.on('option:no-config', () => {
     hasNoConfigFlag = true;
+  });
+  scanCommand.on('option:profile', () => {
+    hasExplicitProfile = true;
+  });
+  scanCommand.on('option:fail-on', () => {
+    hasExplicitFailOn = true;
   });
 
   scanCommand.action(async (targetArg: string | undefined, rawOpts: RawCommanderScanValues) => {
@@ -224,7 +232,12 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
       fsAccess: deps.fsAccess,
     });
 
-    commandExitCode = await handlers.scan({ targetPath, options });
+    const cliOverrides = {
+      ...(hasExplicitProfile ? { profile: options.profile } : {}),
+      ...(hasExplicitFailOn ? { failOn: options.failOn } : {}),
+    };
+
+    commandExitCode = await handlers.scan({ targetPath, options }, { cliOverrides });
   });
 
   configureCommandIO(scanCommand, stdout);
@@ -264,9 +277,15 @@ export function createCliProgram(deps: Omit<CliRuntimeDeps, 'stderr'> = {}): Cli
 
   const configInitCommand = configCommand
     .command('init')
-    .description('Create a starter initscope.config.json file (not yet implemented)')
-    .action(async () => {
-      commandExitCode = await handlers.initConfig();
+    .description('Create a starter initscope.config.json file')
+    .argument('[path]', 'target repository directory path (defaults to current working directory)')
+    .action(async (targetArg: string | undefined) => {
+      const targetPath = await validateTargetDirectory(targetArg, {
+        cwd: deps.cwd,
+        fsAccess: deps.fsAccess,
+      });
+
+      commandExitCode = await handlers.initConfig({ targetPath, stdout });
     });
 
   configureCommandIO(configInitCommand, stdout);

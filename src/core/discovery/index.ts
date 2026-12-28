@@ -24,6 +24,7 @@ export {
 export {
   DiscoveryError,
   assertPathWithinRoot,
+  getNodeErrorCode,
   isPathWithinRoot,
   normalizeExtension,
   resolveRepositoryRoot,
@@ -34,14 +35,23 @@ export {
 
 export {
   DEFAULT_EXCLUDED_DIRECTORIES,
+  createConfigExclusionMatcher,
   createGitignoreLayer,
   isDefaultExcludedDirectory,
+  isExcludedByConfig,
   isIgnoredByGitignoreLayers,
   isSensitiveFilePath,
+  normalizeExcludePattern,
+  type ConfigExclusionMatcher,
   type GitignoreLayer,
   type SensitiveFileCheck,
 } from './exclusions.js';
 
 export { discoverRepository } from './walker.js';
 
-export { isBinaryBuffer, readRepositoryTextFile } from './safe-reader.js';
+export {
+  isBinaryBuffer,
+  readBoundedUtf8File,
+  readRepositoryTextFile,
+  type BoundedUtf8ReadResult,
+} from './safe-reader.js';

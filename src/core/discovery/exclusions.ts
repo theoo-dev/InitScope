@@ -66,7 +66,12 @@ export interface SensitiveFileCheck {
 }
 
 export function isSensitiveFilePath(posixRelativePath: string): SensitiveFileCheck {
-  const baseName = path.posix.basename(posixRelativePath);
+  const rawBaseName = path.posix.basename(posixRelativePath);
+  // Normalize Windows NTFS alternate data stream suffixes (e.g. `secrets.json::$DATA`)
+  // and trailing dots/spaces (e.g. `.env.`, `secrets.json `) before matching.
+  const adsIndex = rawBaseName.indexOf(':');
+  const withoutAds = adsIndex === -1 ? rawBaseName : rawBaseName.slice(0, adsIndex);
+  const baseName = withoutAds.replace(/[. ]+$/, '');
   const lowerBase = baseName.toLowerCase();
 
   if (SAFE_ENV_EXAMPLE_PATTERN.test(baseName)) {
@@ -229,4 +234,63 @@ export function isIgnoredByGitignoreLayers(
   }
 
   return getCombinedMatcher(layers).test(candidate).ignored;
+}
+
+export function normalizeExcludePattern(rawPattern: string): string {
+  return rawPattern.replace(/\\/g, '/').trim();
+}
+
+export interface ConfigExclusionMatcher {
+  readonly matcher: Ignore;
+  readonly patternCount: number;
+  readonly caseInsensitive: boolean;
+}
+
+/**
+ * Builds an additive matcher for repository-configured exclusion patterns.
+ * Negation patterns (`!`), blank lines, and comment lines are ignored so
+ * user config can never weaken built-in or `.gitignore` safety exclusions.
+ */
+export function createConfigExclusionMatcher(
+  patterns: readonly string[],
+  options: { readonly caseInsensitive?: boolean } = {},
+): ConfigExclusionMatcher {
+  const caseInsensitive = options.caseInsensitive ?? process.platform === 'win32';
+  const matcher = createIgnore({
+    ignorecase: caseInsensitive,
+  });
+
+  const normalized: string[] = [];
+  for (const rawPattern of patterns) {
+    const pattern = normalizeExcludePattern(rawPattern);
+    if (pattern.length === 0 || pattern.startsWith('#') || pattern.startsWith('!')) {
+      continue;
+    }
+    normalized.push(pattern);
+  }
+
+  if (normalized.length > 0) {
+    matcher.add(normalized);
+  }
+
+  return {
+    matcher,
+    patternCount: normalized.length,
+    caseInsensitive,
+  };
+}
+
+export function isExcludedByConfig(
+  matcher: ConfigExclusionMatcher | undefined,
+  posixRelativePath: string,
+  isDirectory: boolean,
+): boolean {
+  if (matcher === undefined || matcher.patternCount === 0) {
+    return false;
+  }
+
+  const candidate =
+    isDirectory && !posixRelativePath.endsWith('/') ? `${posixRelativePath}/` : posixRelativePath;
+
+  return matcher.matcher.test(candidate).ignored;
 }
