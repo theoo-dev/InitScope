@@ -25,18 +25,18 @@ Exported from `src/core/environment` and re-exported from `src/index.ts` (indepe
   - **JavaScript / TypeScript** (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`): `process.env.NAME`, `process.env["NAME"]`, `process.env['NAME']` (plus optional chaining).
   - **PHP** (`.php`): `getenv('NAME')`, `getenv("NAME")`, `$_ENV['NAME']`, `$_ENV["NAME"]`, `$_SERVER['NAME']`, `$_SERVER["NAME"]`.
   - **Java** (`.java`): `System.getenv("NAME")` and `java.lang.System.getenv("NAME")`.
-- **Dynamic / whole-map access (never guessed):** `process.env[expr]`, ``process.env[`...${x}`]``, `getenv($var)`, `getenv()`, `$_ENV[$var]`, `$_SERVER[$var]`, `System.getenv(expr)`, and `System.getenv()` emit aggregated `ENV003` (`not_checked`) observations.
+- **Dynamic / whole-map access (never guessed):** `process.env[expr]`, ``process.env[`...${x}`]``, `getenv($var)`, `getenv()`, `$_ENV[$var]`, `$_SERVER[$var]`, `System.getenv(expr)`, and `System.getenv()` emit aggregated `ENV003` (`not_checked`) observations across all scanned source files — including unscoped shared files outside detected project directories.
 - **Example environment parser (`parseExampleEnvFile`):** Accepts **only** `.env.example`, `.env.sample`, and `.env.template` (case-insensitively). Supports blank lines, `#` comments, `KEY=value`, optional `export` prefix, quoted/unquoted/multiline values, and values containing `=`. **Extracts variable names only** — assignment values are discarded immediately and never stored in metadata, findings, diagnostics, or logs.
 - **Secret-safety guarantee:** InitScope **never** opens, inspects, or reads actual `.env`, `.env.local`, `.env.production`, or other secret-bearing files. They are excluded from candidate lists before calling `readRepositoryTextFile` (in addition to Phase 3's `isSensitiveFilePath` guard).
-- **Project / subproject association:** Scopes are derived from Phase 5 `metadata` (when supplied) or manifest directories (`package.json`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`). Sibling subprojects are strictly isolated — an example file inside one subproject never satisfies another subproject. Ambiguous root-level example files when only subprojects exist emit `AMBIGUOUS_PROJECT_ASSOCIATION` and mark missing local coverage as `not_checked`.
+- **Project / subproject association:** Scopes are derived from Phase 5 `metadata` (when supplied) or manifest directories (`package.json`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`). Sibling subprojects are strictly isolated — an example file inside one subproject never satisfies another subproject. Ambiguous root-level example files when only subprojects exist emit `AMBIGUOUS_PROJECT_ASSOCIATION` and mark missing local coverage as `not_checked`. When repository discovery is incomplete and no applicable example file was discovered (or an applicable example file failed to read/was truncated), `ENV001` emits `not_checked` (`confidence: 'low'`) instead of a definite `warning`.
 
 ### Environment Rule IDs (`ENVIRONMENT_RULES`)
 
-| Rule ID  | Category      | Status                    | Severity  | Support Level | Meaning                                                                                                          |
-| -------- | ------------- | ------------------------- | --------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `ENV001` | `environment` | `warning` / `not_checked` | `warning` | `stable`      | Referenced or explicitly required variable absent from applicable example file (`not_checked` if ambiguous)      |
-| `ENV002` | `environment` | `info`                    | `info`    | `heuristic`   | Documented variable appears unused in supported static patterns (suppressed if discovery/source scan incomplete) |
-| `ENV003` | `environment` | `not_checked`             | `info`    | `stable`      | Dynamic or whole-map environment access cannot be verified statically (aggregated per file and pattern)          |
+| Rule ID  | Category      | Status                    | Severity  | Support Level | Meaning                                                                                                                                   |
+| -------- | ------------- | ------------------------- | --------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENV001` | `environment` | `warning` / `not_checked` | `warning` | `stable`      | Referenced or explicitly required variable absent from applicable example file (`not_checked` if ambiguous or discovery/reads incomplete) |
+| `ENV002` | `environment` | `info`                    | `info`    | `heuristic`   | Documented variable appears unused in supported static patterns (suppressed if discovery/source scan incomplete)                          |
+| `ENV003` | `environment` | `not_checked`             | `info`    | `stable`      | Dynamic or whole-map environment access cannot be verified statically (aggregated per file and pattern, including unscoped files)         |
 
 ### Environment Resource Limits (`DEFAULT_ENVIRONMENT_LIMITS`)
 
@@ -84,7 +84,7 @@ Candidate files are ordered by `(depth, ordinalPath)` before applying budgets; e
 
 - Static, conservative parsing: unresolved Maven parent/external properties, dynamic Gradle expressions, and runtime aliases (`lts/*`) are reported as `DYNAMIC_DECLARATION` rather than guessed.
 - No dependency installation, script execution, wrapper execution, or remote POM/schema fetching.
-- No validation findings yet: Phase 6 (environment consistency), Phase 7 (documentation command checks), Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
+- No validation findings yet from later phases: Phase 7 (documentation command checks), Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
 
 ## Repository Fingerprinting and Profile Selection (Phase 4)
 

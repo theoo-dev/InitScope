@@ -308,4 +308,287 @@ describe('evaluateEnvironmentConsistency', () => {
     const validation = validateScanReport(report);
     expect(validation.valid, JSON.stringify(validation.issues)).toBe(true);
   });
+
+  it('distinguishes incomplete vs complete discovery for ENV001 and isolates per-scope example read failures', async () => {
+    await mkdir(path.join(tempRoot, 'src'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'package.json'), '{}', 'utf8');
+    await writeFile(path.join(tempRoot, 'src', 'app.js'), 'process.env.MISSING_VAR;\n', 'utf8');
+
+    const completeNoEx = await discoverRepository(tempRoot);
+    const completeRes = await evaluateEnvironmentConsistency(completeNoEx);
+    const completeEnv001 = completeRes.findings.find((f) => f.ruleId === 'ENV001');
+    expect(completeEnv001?.status).toBe('warning');
+    expect(completeEnv001?.severity).toBe('warning');
+    expect(completeEnv001?.confidence).toBe('high');
+
+    // Incomplete discovery with NO example env file in inventory -> not_checked, low confidence
+    const incompleteNoEx = {
+      ...completeNoEx,
+      complete: false,
+      truncatedReasons: ['max_files' as const],
+    };
+    const incompleteNoExRes = await evaluateEnvironmentConsistency(incompleteNoEx);
+    const incEnv001 = incompleteNoExRes.findings.find((f) => f.ruleId === 'ENV001');
+    expect(incEnv001?.status).toBe('not_checked');
+    expect(incEnv001?.severity).toBe('warning');
+    expect(incEnv001?.confidence).toBe('low');
+    expect(incEnv001?.message.toLowerCase()).toContain('incomplete');
+
+    // Incomplete discovery with a valid, completely parsed .env.example -> warning, medium confidence (ENV002 suppressed)
+    await writeFile(path.join(tempRoot, '.env.example'), 'UNUSED_VAR=\n', 'utf8');
+    const withEx = await discoverRepository(tempRoot);
+    const incompleteWithEx = {
+      ...withEx,
+      complete: false,
+      truncatedReasons: ['max_depth' as const],
+    };
+    const incWithExRes = await evaluateEnvironmentConsistency(incompleteWithEx);
+    const incWithExEnv001 = incWithExRes.findings.find((f) => f.ruleId === 'ENV001');
+    expect(incWithExEnv001?.status).toBe('warning');
+    expect(incWithExEnv001?.severity).toBe('warning');
+    expect(incWithExEnv001?.confidence).toBe('medium');
+    expect(incWithExRes.findings.some((f) => f.ruleId === 'ENV002')).toBe(false);
+
+    // Incomplete discovery with ambiguous root-level example file and subproject without local example file
+    const multiRoot = path.join(tempRoot, 'multi-inc');
+    await mkdir(path.join(multiRoot, 'apps', 'web'), { recursive: true });
+    await mkdir(path.join(multiRoot, 'services', 'api'), { recursive: true });
+    await writeFile(path.join(multiRoot, '.env.example'), 'WEB_VAR=\n', 'utf8');
+    await writeFile(path.join(multiRoot, 'apps', 'web', 'package.json'), '{}', 'utf8');
+    await writeFile(
+      path.join(multiRoot, 'apps', 'web', 'index.js'),
+      'process.env.WEB_VAR;\n',
+      'utf8',
+    );
+    await writeFile(path.join(multiRoot, 'services', 'api', 'composer.json'), '{}', 'utf8');
+    await writeFile(
+      path.join(multiRoot, 'services', 'api', 'index.php'),
+      '<?php getenv("API_VAR");\n',
+      'utf8',
+    );
+    const multiDisc = {
+      ...(await discoverRepository(multiRoot)),
+      complete: false,
+      truncatedReasons: ['max_files' as const],
+    };
+    const multiRes = await evaluateEnvironmentConsistency(multiDisc);
+    const webAmbig = multiRes.findings.find(
+      (f) => f.ruleId === 'ENV001' && f.file === 'apps/web/index.js',
+    );
+    expect(webAmbig?.status).toBe('not_checked');
+    expect(webAmbig?.confidence).toBe('low');
+
+    // Per-scope example read failure: services/api fails, apps/web parses cleanly
+    await rm(path.join(multiRoot, '.env.example'));
+    await writeFile(path.join(multiRoot, 'apps', 'web', '.env.example'), 'OTHER_WEB=\n', 'utf8');
+    await writeFile(path.join(multiRoot, 'services', 'api', '.env.example'), 'API_VAR=\n', 'utf8');
+    const perScopeDisc = await discoverRepository(multiRoot);
+    const failApiExFs: DiscoveryFsAdapter = {
+      ...defaultDiscoveryFs,
+      open: async (targetPath, flags) => {
+        if (targetPath.replaceAll('\\', '/').endsWith('services/api/.env.example')) {
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        }
+        return defaultDiscoveryFs.open(targetPath, flags);
+      },
+    };
+    const perScopeRes = await evaluateEnvironmentConsistency(perScopeDisc, { fs: failApiExFs });
+    const webFinding = perScopeRes.findings.find(
+      (f) => f.ruleId === 'ENV001' && f.file === 'apps/web/index.js',
+    );
+    const apiFinding = perScopeRes.findings.find(
+      (f) => f.ruleId === 'ENV001' && f.file === 'services/api/index.php',
+    );
+    expect(webFinding?.status).toBe('warning');
+    expect(webFinding?.confidence).toBe('high');
+    expect(apiFinding?.status).toBe('not_checked');
+    expect(apiFinding?.confidence).toBe('low');
+  });
+
+  it('surfaces ENV003 for dynamic access in unscoped shared root files without associating them to sibling subprojects', async () => {
+    await mkdir(path.join(tempRoot, 'apps', 'web'), { recursive: true });
+    await mkdir(path.join(tempRoot, 'services', 'api'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'apps', 'web', 'package.json'), '{}', 'utf8');
+    await writeFile(path.join(tempRoot, 'apps', 'web', '.env.example'), 'WEB_KEY=\n', 'utf8');
+    await writeFile(path.join(tempRoot, 'services', 'api', 'pom.xml'), '<project/>', 'utf8');
+    await writeFile(path.join(tempRoot, 'services', 'api', '.env.example'), 'API_KEY=\n', 'utf8');
+
+    await writeFile(
+      path.join(tempRoot, 'SharedEnv.java'),
+      [
+        'class SharedEnv {',
+        '  String get(String variable) {',
+        '    String a = System.getenv("API_KEY");',
+        '    return System.getenv(variable);',
+        '  }',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    await writeFile(
+      path.join(tempRoot, 'shared.js'),
+      [
+        'export const a = process.env.WEB_KEY;',
+        'export const b = process.env[dynamicKey];',
+        'export const c = process.env[otherKey];',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const disc = await discoverRepository(tempRoot);
+    const reversed = { ...disc, files: [...disc.files].reverse() };
+
+    const r1 = await evaluateEnvironmentConsistency(disc);
+    const r2 = await evaluateEnvironmentConsistency(reversed);
+    expect(r2).toEqual(r1);
+
+    // Unscoped files must NOT appear in any subproject scope or be checked against sibling example files
+    for (const scope of r1.scopes) {
+      expect(scope.sourceFiles).not.toContain('SharedEnv.java');
+      expect(scope.sourceFiles).not.toContain('shared.js');
+    }
+    expect(
+      r1.findings.some(
+        (f) => f.ruleId === 'ENV001' && (f.file === 'SharedEnv.java' || f.file === 'shared.js'),
+      ),
+    ).toBe(false);
+
+    // Dynamic accesses from both unscoped root files MUST still emit ENV003 (not_checked, info, no duplicates)
+    const env003 = r1.findings.filter((f) => f.ruleId === 'ENV003');
+    expect(env003).toHaveLength(2);
+    const javaDyn = env003.find((f) => f.file === 'SharedEnv.java');
+    const jsDyn = env003.find((f) => f.file === 'shared.js');
+    expect(javaDyn).toMatchObject({
+      ruleId: 'ENV003',
+      status: 'not_checked',
+      severity: 'info',
+      file: 'SharedEnv.java',
+      line: 4,
+      confidence: 'low',
+    });
+    expect(jsDyn).toMatchObject({
+      ruleId: 'ENV003',
+      status: 'not_checked',
+      severity: 'info',
+      file: 'shared.js',
+      line: 2,
+      confidence: 'low',
+    });
+    expect(jsDyn?.evidence).toContain('2x');
+  });
+
+  it('handles UNREADABLE_DIRECTORY, unassociated root .env.example read failure, and globalMissingRequired under incomplete discovery', async () => {
+    // 1. UNREADABLE_DIRECTORY inside scope: no example file -> not_checked/low; with example file -> warning/medium
+    await mkdir(path.join(tempRoot, 'single', 'src'), { recursive: true });
+    await writeFile(path.join(tempRoot, 'single', 'package.json'), '{}', 'utf8');
+    await writeFile(
+      path.join(tempRoot, 'single', 'src', 'app.js'),
+      'process.env.MISSING;\n',
+      'utf8',
+    );
+
+    const singleNoEx = await discoverRepository(path.join(tempRoot, 'single'));
+    const unreadableNoExRes = await evaluateEnvironmentConsistency({
+      ...singleNoEx,
+      diagnostics: [
+        ...singleNoEx.diagnostics,
+        { code: 'UNREADABLE_DIRECTORY', message: 'Permission denied', path: 'src/hidden' },
+      ],
+    });
+    expect(unreadableNoExRes.findings.find((f) => f.ruleId === 'ENV001')).toMatchObject({
+      status: 'not_checked',
+      confidence: 'low',
+    });
+
+    await writeFile(path.join(tempRoot, 'single', '.env.example'), 'PRESENT=\n', 'utf8');
+    const singleWithEx = await discoverRepository(path.join(tempRoot, 'single'));
+    const unreadableWithExRes = await evaluateEnvironmentConsistency({
+      ...singleWithEx,
+      diagnostics: [
+        ...singleWithEx.diagnostics,
+        { code: 'UNREADABLE_DIRECTORY', message: 'Permission denied', path: 'src/hidden' },
+      ],
+    });
+    expect(unreadableWithExRes.findings.find((f) => f.ruleId === 'ENV001')).toMatchObject({
+      status: 'warning',
+      confidence: 'medium',
+    });
+
+    // 2. Unassociated root .env.example SAFE_READ_FAILED: subproject without local example -> not_checked/low; sibling with local example -> warning/high
+    const multiRoot = path.join(tempRoot, 'multi-root-fail');
+    await mkdir(path.join(multiRoot, 'apps', 'web'), { recursive: true });
+    await mkdir(path.join(multiRoot, 'services', 'api'), { recursive: true });
+    await writeFile(path.join(multiRoot, '.env.example'), 'ROOT_VAR=\n', 'utf8');
+    await writeFile(path.join(multiRoot, 'apps', 'web', 'package.json'), '{}', 'utf8');
+    await writeFile(
+      path.join(multiRoot, 'apps', 'web', 'index.js'),
+      'process.env.WEB_MISSING;\n',
+      'utf8',
+    );
+    await writeFile(path.join(multiRoot, 'services', 'api', 'composer.json'), '{}', 'utf8');
+    await writeFile(path.join(multiRoot, 'services', 'api', '.env.example'), 'OTHER=\n', 'utf8');
+    await writeFile(
+      path.join(multiRoot, 'services', 'api', 'index.php'),
+      '<?php getenv("API_MISSING");\n',
+      'utf8',
+    );
+
+    const multiDisc = await discoverRepository(multiRoot);
+    const failRootExFs: DiscoveryFsAdapter = {
+      ...defaultDiscoveryFs,
+      open: async (targetPath, flags) => {
+        if (targetPath === path.join(multiRoot, '.env.example')) {
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        }
+        return defaultDiscoveryFs.open(targetPath, flags);
+      },
+    };
+    const rootFailRes = await evaluateEnvironmentConsistency(multiDisc, { fs: failRootExFs });
+    expect(
+      rootFailRes.findings.find((f) => f.ruleId === 'ENV001' && f.file === 'apps/web/index.js'),
+    ).toMatchObject({ status: 'not_checked', confidence: 'low' });
+    expect(
+      rootFailRes.findings.find(
+        (f) => f.ruleId === 'ENV001' && f.file === 'services/api/index.php',
+      ),
+    ).toMatchObject({ status: 'warning', confidence: 'high' });
+
+    // 3. globalMissingRequired under incomplete discovery / UNREADABLE_DIRECTORY
+    const noExMulti = path.join(tempRoot, 'multi-no-ex');
+    await mkdir(path.join(noExMulti, 'apps', 'web'), { recursive: true });
+    await mkdir(path.join(noExMulti, 'services', 'api'), { recursive: true });
+    await writeFile(path.join(noExMulti, 'apps', 'web', 'package.json'), '{}', 'utf8');
+    await writeFile(path.join(noExMulti, 'services', 'api', 'composer.json'), '{}', 'utf8');
+    const noExMultiDisc = await discoverRepository(noExMulti);
+
+    const globalIncNoEx = await evaluateEnvironmentConsistency(
+      {
+        ...noExMultiDisc,
+        diagnostics: [
+          ...noExMultiDisc.diagnostics,
+          { code: 'UNREADABLE_DIRECTORY', message: 'Permission denied', path: 'apps/hidden' },
+        ],
+      },
+      { requiredVariables: ['GLOBAL_REQ'] },
+    );
+    expect(globalIncNoEx.findings.find((f) => f.ruleId === 'ENV001')).toMatchObject({
+      status: 'not_checked',
+      confidence: 'low',
+    });
+
+    await writeFile(path.join(noExMulti, 'apps', 'web', '.env.example'), 'WEB_ONLY=\n', 'utf8');
+    const withExMultiDisc = await discoverRepository(noExMulti);
+    const globalIncWithEx = await evaluateEnvironmentConsistency(
+      {
+        ...withExMultiDisc,
+        complete: false,
+        truncatedReasons: ['max_files' as const],
+      },
+      { requiredVariables: ['GLOBAL_REQ'] },
+    );
+    expect(globalIncWithEx.findings.find((f) => f.ruleId === 'ENV001')).toMatchObject({
+      status: 'warning',
+      confidence: 'medium',
+    });
+  });
 });
