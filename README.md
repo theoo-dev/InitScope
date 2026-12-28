@@ -10,11 +10,56 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 3 — Safe Repository Discovery and File Inventory:** `COMPLETE / MERGED`
 - **Phase 4 — Fingerprinting and Profile Selection:** `COMPLETE / MERGED`
 - **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `COMPLETE / MERGED`
-- **Phase 6 — Environment Consistency:** `IN PROGRESS`
+- **Phase 6 — Environment Consistency:** `COMPLETE / MERGED`
+- **Phase 7 — Documentation Consistency:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, and secret-safe environment consistency checks are implemented. Documentation command validation, cross-file configuration validation, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, and bounded documentation consistency checks are implemented. Cross-file configuration validation, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Documentation Consistency (Phase 7)
+
+Exported from `src/core/documentation` and re-exported from `src/index.ts` (independent of Commander.js and CLI presentation; zero new dependencies added):
+
+- **`evaluateDocumentationConsistency(discovery, metadata, options?)`** — Compares recognizable setup, build, and test commands and recognizable setup/configuration file references in supported Markdown documents against Phase 5 normalized metadata and the Phase 3 `DiscoveryResult` inventory.
+- **Supported documentation files:** Strictly `README`, `README.md`, `README.markdown`, `CONTRIBUTING`, `CONTRIBUTING.md`, and `CONTRIBUTING.markdown` (case-insensitive). Every content read passes strictly through Phase 3 `readRepositoryTextFile`. Raw Markdown bodies and full command lines are **never** retained in output metadata, diagnostics, or findings.
+- **Non-execution guarantee:** Documented commands extracted from `README` or `CONTRIBUTING` are **never executed**. InitScope never invokes target `npm`, `pnpm`, `yarn`, `composer`, `mvn`, `mvnw`, `gradle`, `gradlew`, or shell commands.
+- **Supported command families** (extracted conservatively from shell-oriented fenced code blocks, unlabeled fences with unambiguous supported commands, and standalone inline code spans; non-shell code fences such as `ts`, `js`, `json`, `php`, `java`, `yaml`, and `dockerfile` are skipped):
+  - **Node.js (`npm`, `pnpm`, `yarn`):** `npm run <script>`, `npm run-script <script>`, `npm test` / `npm t`, `pnpm run <script>`, `pnpm run-script <script>`, `pnpm test` / `pnpm t`, `pnpm <script>` (excluding built-ins), `yarn run <script>`, `yarn <script>` (excluding built-ins). Uses `NodeProjectMetadata.scriptNames` plus lockfile/`packageManager` corroboration; missing or conflicting package-manager evidence emits `DOC005` (`not_checked`) instead of assuming global availability or implementing Phase 8 cross-validation.
+  - **Composer:** `composer run-script <script>`, `composer run <script>`, and `composer <custom-script>` (also `composer.phar` / `php composer.phar`). Built-in Composer commands (`install`, `update`, `require`, `dump-autoload`, `validate`, `audit`, etc.) are excluded and never falsely reported as missing custom scripts.
+  - **Maven & Gradle:** Global `mvn` / `gradle` and explicit wrappers (`./mvnw`, `mvnw`, `.\mvnw.cmd`, `./gradlew`, `gradlew`, `.\gradlew.bat`). Distinguishes explicit wrapper scripts from global executables: wrapper commands verify both the build file and the matching wrapper script in scope; global commands verify build file presence without claiming global tool installation or build success.
+- **Setup & configuration file references:** Checks relative Markdown links (ignoring images, external URI schemes, `#anchors`, absolute paths, and actual `.env` files) and allowlisted inline setup/config filenames (`.env.example`, `.env.sample`, `.env.template`, `package.json`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `tsconfig.json`, `.nvmrc`, `CONTRIBUTING.md`, etc.) resolved relative to the document directory against `discovery.files` **only** — referenced files are never opened. Traversal escaping the repository root records `INVALID_FILE_REFERENCE`. Symlinks, excluded directories, and incomplete discovery (`!discovery.complete` or `UNREADABLE_DIRECTORY`) report `not_checked` rather than definite missing-file warnings.
+- **Project / monorepo association:** Nested documentation matches its owning project directory without bleeding across sibling subprojects. Root documentation with a root manifest uses the root project; root documentation in a multi-project repository without a root manifest emits `DOC005` (`not_checked`) instead of guessing a child project.
+
+### Documentation Rule IDs (`DOCUMENTATION_RULES`)
+
+| Rule ID  | Category        | Status                    | Severity  | Support Level | Meaning                                                                                                                                              |
+| -------- | --------------- | ------------------------- | --------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DOC001` | `documentation` | `warning`                 | `warning` | `stable`      | Recognizable Node.js (`npm`, `pnpm`, `yarn`) script command is missing from the associated `package.json` scripts declaration.                       |
+| `DOC002` | `documentation` | `warning`                 | `warning` | `stable`      | Recognizable custom Composer script command is missing from the associated `composer.json` scripts declaration (built-in commands excluded).         |
+| `DOC003` | `documentation` | `warning`                 | `warning` | `stable`      | Recognizable Maven or Gradle build entry point (`pom.xml`, `build.gradle`, `build.gradle.kts`) or explicitly referenced wrapper is missing.          |
+| `DOC004` | `documentation` | `warning` / `not_checked` | `warning` | `stable`      | Recognizable setup or configuration file reference is missing from inventory (`not_checked` for symlinks, excluded dirs, or incomplete discovery).   |
+| `DOC005` | `documentation` | `not_checked`             | `info`    | `heuristic`   | Recognizable command or doc entry cannot be checked reliably (unsupported syntax, workspace flag, PM conflict, ambiguous scope, or incomplete read). |
+
+### Documentation Resource Limits (`DEFAULT_DOCUMENTATION_LIMITS`)
+
+| Limit                          | Default             | Rationale                                                         |
+| ------------------------------ | ------------------- | ----------------------------------------------------------------- |
+| `maxDocuments`                 | `25`                | Caps supported README/CONTRIBUTING files read in one pass         |
+| `maxFileSizeBytes`             | `524,288` (512 KiB) | Per-file cap forwarded to `readRepositoryTextFile`                |
+| `maxAggregateBytes`            | `4,194,304` (4 MiB) | Bounds total Markdown bytes read in one pass                      |
+| `maxCommandsPerDocument`       | `100`               | Caps recognizable commands extracted per Markdown document        |
+| `maxTotalCommands`             | `500`               | Caps total commands extracted across all documents                |
+| `maxFileReferencesPerDocument` | `100`               | Caps setup/config file references extracted per Markdown document |
+| `maxTotalFileReferences`       | `500`               | Caps total file references extracted across all documents         |
+| `maxFindings`                  | `500`               | Bounds emitted findings (`stats.findingsSuppressed` tracked)      |
+| `maxDiagnostics`               | `500`               | Bounds diagnostic records (`stats.diagnosticsSuppressed` tracked) |
+
+### Phase 7 Limitations and Unsupported Syntax
+
+- Only recognizable command patterns are inspected; arbitrary prose, deployment commands (`docker`, `kubectl`, `terraform`), shell chaining (`&&`, `||`, `;`, `|`), command substitutions, environment/variable expansion (`$VAR`, `%VAR%`), placeholders (`<name>`), and workspace/custom path flags (`-w`, `--filter`, `-d`, `-f`, `-p`) are skipped or reported conservatively as `DOC005` (`not_checked`).
+- Commands inside unclosed fenced code blocks emit `UNCLOSED_CODE_FENCE` and `DOC005` (`not_checked`) rather than definite warnings.
+- Phase 7 does not prove that a documented command succeeds at runtime, nor does it implement Phase 8 cross-file configuration validation.
 
 ## Environment Consistency (Phase 6)
 
@@ -84,7 +129,7 @@ Candidate files are ordered by `(depth, ordinalPath)` before applying budgets; e
 
 - Static, conservative parsing: unresolved Maven parent/external properties, dynamic Gradle expressions, and runtime aliases (`lts/*`) are reported as `DYNAMIC_DECLARATION` rather than guessed.
 - No dependency installation, script execution, wrapper execution, or remote POM/schema fetching.
-- No validation findings yet from later phases: Phase 7 (documentation command checks), Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
+- No validation findings yet from later phases: Phase 8 (configuration cross-validation), Phase 9 (`initscope.config.json`), Phase 10 (CLI reporting), and Phase 11 (local history) remain unimplemented.
 
 ## Repository Fingerprinting and Profile Selection (Phase 4)
 
@@ -270,7 +315,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No documentation command checks, cross-file configuration validation rules, CLI JSON/terminal report output, `initscope.config.json` parsing, or local scan history exist yet.
+- No cross-file configuration validation rules (Phase 8), CLI JSON/terminal report output (Phase 10), `initscope.config.json` parsing (Phase 9), or local scan history (Phase 11) exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
 - FR-009 (Dockerfile and Docker Compose relationship checks) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.

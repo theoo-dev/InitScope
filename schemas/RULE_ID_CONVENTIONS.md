@@ -37,6 +37,26 @@ Reserved namespaces **must not** be emitted in canonical v1.0 reports until thei
 2. No rule ID may be assigned without an implemented rule; do **not** create placeholder or fake rules merely to occupy numbers.
 3. Retired or superseded rule IDs are **never** reused for a different check.
 
+## Implemented Rule IDs
+
+### Environment Consistency (`ENV` — Phase 6)
+
+| Rule ID  | Category      | Default Severity | Support Level | Description                                                                                           |
+| -------- | ------------- | ---------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
+| `ENV001` | `environment` | `warning`        | `stable`      | Referenced or explicitly required environment variable is absent from applicable example env files.   |
+| `ENV002` | `environment` | `info`           | `heuristic`   | Documented example environment variable has no matching statically recognized source reference.       |
+| `ENV003` | `environment` | `info`           | `stable`      | Dynamic or whole-map environment access cannot be verified statically and is reported conservatively. |
+
+### Documentation Consistency (`DOC` — Phase 7)
+
+| Rule ID  | Category        | Default Severity | Support Level | Description                                                                                                                                    |
+| -------- | --------------- | ---------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DOC001` | `documentation` | `warning`        | `stable`      | Recognizable Node.js (`npm`, `pnpm`, `yarn`) script command is missing from the associated `package.json` scripts declaration.                 |
+| `DOC002` | `documentation` | `warning`        | `stable`      | Recognizable custom Composer script command is missing from the associated `composer.json` scripts declaration (built-in commands excluded).   |
+| `DOC003` | `documentation` | `warning`        | `stable`      | Recognizable Maven or Gradle build entry point (`pom.xml`, `build.gradle`, `build.gradle.kts`) or explicitly referenced wrapper is missing.    |
+| `DOC004` | `documentation` | `warning`        | `stable`      | Recognizable setup or configuration file reference is missing from the discovered repository inventory.                                        |
+| `DOC005` | `documentation` | `info`           | `heuristic`   | Recognizable command or documentation entry cannot be checked reliably (unsupported syntax, PM conflict, ambiguous scope, or incomplete read). |
+
 ## Compatibility Expectations
 
 - Rule IDs are part of InitScope's public compatibility surface (used by canonical JSON reports, CI thresholds, and future historical comparison under FR-014).
