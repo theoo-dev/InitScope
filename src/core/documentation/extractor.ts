@@ -10,8 +10,11 @@ import type {
   DocumentationDiagnostic,
   DocumentedCommandSource,
   DocumentedCommandUncertaintyReason,
+  DocumentRuntimeRole,
   ExtractedDocumentCommand,
+  ExtractedDocumentRuntimeMention,
   ExtractedFileReference,
+  ExtractedInstallCommand,
 } from './types.js';
 
 const MAX_COMMAND_LINE_LENGTH = 2048;
@@ -424,14 +427,20 @@ const POWERSHELL_PROMPT_PATTERN = /^PS(?:\s+[A-Za-z]:\\[^>]*)?>\s+/;
 
 export interface ExtractDocumentationOptions {
   readonly maxCommands?: number;
+  readonly maxInstallCommands?: number;
+  readonly maxRuntimeMentions?: number;
   readonly maxFileReferences?: number;
 }
 
 export interface DocumentExtractionResult {
   readonly commands: readonly ExtractedDocumentCommand[];
+  readonly installCommands: readonly ExtractedInstallCommand[];
+  readonly runtimeMentions: readonly ExtractedDocumentRuntimeMention[];
   readonly fileReferences: readonly ExtractedFileReference[];
   readonly diagnostics: readonly DocumentationDiagnostic[];
   readonly commandsTruncated: boolean;
+  readonly installCommandsTruncated: boolean;
+  readonly runtimeMentionsTruncated: boolean;
   readonly fileReferencesTruncated: boolean;
   readonly hasUnclosedCodeFence: boolean;
 }
@@ -1101,6 +1110,328 @@ function scanInlineElements(line: string): InlineScanResult {
   return { codeSpans, linkTargets };
 }
 
+const INSTALL_EXCLUDED_FLAGS: ReadonlySet<string> = new Set([
+  '-w',
+  '--workspace',
+  '--workspaces',
+  '--workspace-root',
+  '--prefix',
+  '-C',
+  '--cwd',
+  '--filter',
+  '-F',
+  '--dir',
+  '-r',
+  '--recursive',
+]);
+const INSTALL_EXCLUDED_SHORT_PREFIXES: readonly string[] = ['-C', '-F', '-w'];
+
+function parseInstallCommandLine(
+  rawLine: string,
+  source: DocumentedCommandSource,
+):
+  | { readonly manager: ExtractedInstallCommand['manager']; readonly supported: boolean }
+  | undefined {
+  if (rawLine.length > MAX_COMMAND_LINE_LENGTH) {
+    return undefined;
+  }
+  const stripped = stripSinglePrompt(rawLine, source === 'code_fence');
+  if (
+    stripped.length === 0 ||
+    stripped.startsWith('#') ||
+    stripped.startsWith('//') ||
+    stripped.startsWith('::') ||
+    /^rem\s+/i.test(stripped) ||
+    SHELL_CHAIN_PATTERN.test(stripped) ||
+    VARIABLE_EXPANSION_PATTERN.test(stripped)
+  ) {
+    return undefined;
+  }
+  const tokens = tokenizeSimple(stripped);
+  if (tokens === undefined || tokens.length === 0) {
+    return undefined;
+  }
+  const first = tokens[0]?.toLowerCase();
+  if (first !== 'npm' && first !== 'pnpm' && first !== 'yarn' && first !== 'bun') {
+    return undefined;
+  }
+  const args = tokens.slice(1);
+  if (hasAnyFlag(args, INSTALL_EXCLUDED_FLAGS, INSTALL_EXCLUDED_SHORT_PREFIXES)) {
+    return undefined;
+  }
+  const sub = args[0]?.toLowerCase();
+  // Require bare `yarn` only inside shell fences, or explicit install/i/ci subcommand.
+  if (first === 'yarn' && sub === undefined) {
+    return source === 'code_fence' ? { manager: 'yarn', supported: true } : undefined;
+  }
+  if (first === 'npm') {
+    if (sub !== 'install' && sub !== 'i' && sub !== 'ci') {
+      return undefined;
+    }
+  } else if (sub !== 'install' && sub !== 'i') {
+    return undefined;
+  }
+  // Ignore package-add invocations like `npm install express` (only flags after subcommand allowed).
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg !== undefined && !arg.startsWith('-')) {
+      return undefined;
+    }
+  }
+  return {
+    manager: first,
+    supported: first !== 'bun',
+  };
+}
+
+const NODE_DUAL_VERSION_PATTERN =
+  /\bNode(?:\.js|JS)\s+(?:version\s+)?v?(\d+(?:\.\d+(?:\.\d+)?)?(?:\.x|\.\*)?)\s+(?:or|and|\/)\s+v?(\d+(?:\.\d+(?:\.\d+)?)?(?:\.x|\.\*)?)(?![\w-]|\.\d)/gi;
+const NODE_SINGLE_VERSION_PATTERN =
+  /\b(?:Node\.js|NodeJS)\s+(?:version\s+)?((?:>=|<=|>|<|\^|~)\s*v?\d+(?:\.\d+(?:\.\d+)?)?|v?\d+(?:\.\d+(?:\.\d+)?)?(?:\.x|\.\*|\+)?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
+const NODE_SHORT_VERSION_PATTERN =
+  /\bNode\s+(?:version\s+)?((?:>=|<=|>|<|\^|~)\s*v?\d+(?:\.\d+(?:\.\d+)?)?|v\d+(?:\.\d+(?:\.\d+)?)?|\d{2}(?:\.\d+(?:\.\d+)?)?(?:\.x|\.\*|\+)?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
+const PHP_VERSION_MENTION_PATTERN =
+  /\bPHP\s+(?:version\s+)?((?:>=|<=|>|<|\^|~)\s*\d+\.\d+(?:\.\d+)?|\d+\.\d+(?:\.\d+)?(?:\.x|\.\*|\+)?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
+const JAVA_VERSION_MENTION_PATTERN =
+  /\b(?:Java|JDK|OpenJDK)\s+(?:version\s+)?((?:>=|<=|>|<)\s*(?:1\.\d+|\d{1,2})|(?:1\.\d+|\d{1,2})\+?)(\s+(?:or\s+(?:higher|later|newer|above)|and\s+(?:above|higher|later|newer)))?(?![\w-]|\.\d)/gi;
+const JAVA_BUILD_JDK_BEFORE_PATTERN =
+  /\b(?:(?:build(?:s|ing)?|built)\s+(?:with|using|on)|build(?:ing)?\s+requires?|compil(?:e[sd]?|ing)\s+(?:with|using|on)|(?:maven|gradle|build|compiler)\s+toolchain|toolchain)(?::\s*|\s+)(?:(?:the|a|an)\s+)?(?:version\s+)?$/i;
+const JAVA_BUILD_JDK_NOUN_BEFORE_PATTERN = /\b(?:build|compiler)(?::\s*|\s+)(?:(?:the|a|an)\s+)?$/i;
+const JAVA_BUILD_JDK_AFTER_PATTERN =
+  /^\s+(?:toolchain|build\s+jdk|compiler(?!\s+(?:target|source|release|level|compatibility)\b))\b/i;
+const JAVA_BYTECODE_LEVEL_AFTER_PATTERN =
+  /^\s+(?:bytecode|target|source|release|level|compatibility)\b/i;
+const JAVA_RUNTIME_BEFORE_PATTERN =
+  /\b(?:runtime|jre|run(?:s|ning)?\s+(?:on|with|using))(?::\s*|\s+)(?:(?:the|a|an)\s+)?(?:version\s+)?$/i;
+const JAVA_RUNTIME_AFTER_PATTERN = /^\s+(?:runtime|jre|at\s+runtime)\b/i;
+
+function classifyJavaMentionRole(text: string, start: number, end: number): DocumentRuntimeRole {
+  const sliceStart = Math.max(0, start - 48);
+  let beforeSlice = text.slice(sliceStart, start);
+  if (sliceStart > 0 && /\w/.test(text[sliceStart - 1] ?? '')) {
+    const firstWs = beforeSlice.search(/\s/);
+    beforeSlice = firstWs >= 0 ? beforeSlice.slice(firstWs + 1) : '';
+  }
+
+  const boundaryIdx = Math.max(
+    beforeSlice.lastIndexOf('.'),
+    beforeSlice.lastIndexOf(';'),
+    beforeSlice.lastIndexOf('!'),
+    beforeSlice.lastIndexOf('?'),
+    beforeSlice.lastIndexOf(','),
+    beforeSlice.lastIndexOf('('),
+    beforeSlice.lastIndexOf(')'),
+  );
+  const beforeClause = boundaryIdx >= 0 ? beforeSlice.slice(boundaryIdx + 1) : beforeSlice;
+
+  const afterSlice = text.slice(end, Math.min(text.length, end + 32));
+  const afterBoundaryMatch = /[.;!?,()]/.exec(afterSlice);
+  const afterClause =
+    afterBoundaryMatch !== null ? afterSlice.slice(0, afterBoundaryMatch.index) : afterSlice;
+
+  if (JAVA_BYTECODE_LEVEL_AFTER_PATTERN.test(afterClause)) {
+    return 'unspecified';
+  }
+
+  const isJdkToken = /^(?:JDK|OpenJDK)\b/i.test(text.slice(start, end));
+  const isBuildJdk =
+    JAVA_BUILD_JDK_BEFORE_PATTERN.test(beforeClause) ||
+    (isJdkToken && JAVA_BUILD_JDK_NOUN_BEFORE_PATTERN.test(beforeClause)) ||
+    JAVA_BUILD_JDK_AFTER_PATTERN.test(afterClause);
+  const isRuntime =
+    JAVA_RUNTIME_BEFORE_PATTERN.test(beforeClause) || JAVA_RUNTIME_AFTER_PATTERN.test(afterClause);
+
+  if (isBuildJdk && !isRuntime) {
+    return 'build_jdk';
+  }
+  if (isRuntime && !isBuildJdk) {
+    return 'runtime';
+  }
+  return 'unspecified';
+}
+
+function sanitizeLineForRuntimeMentions(line: string): string {
+  // Replace inline backtick spans and Markdown link destinations with spaces to avoid false matches in URLs/commands.
+  let out = '';
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < len) {
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let tickLen = 0;
+      while (i + tickLen < len && line[i + tickLen] === '`') {
+        tickLen += 1;
+      }
+      let cursor = i + tickLen;
+      let closed = false;
+      while (cursor < len) {
+        if (line[cursor] === '`') {
+          let closeLen = 0;
+          while (cursor + closeLen < len && line[cursor + closeLen] === '`') {
+            closeLen += 1;
+          }
+          if (closeLen === tickLen) {
+            out += ' '.repeat(cursor + closeLen - i);
+            i = cursor + closeLen;
+            closed = true;
+            break;
+          }
+          cursor += closeLen;
+          continue;
+        }
+        cursor += 1;
+      }
+      if (!closed) {
+        out += ' '.repeat(tickLen);
+        i += tickLen;
+      }
+      continue;
+    }
+    if (ch === '(' && i > 0 && line[i - 1] === ']') {
+      let depth = 1;
+      let cursor = i + 1;
+      while (cursor < len && depth > 0) {
+        if (line[cursor] === '(') {
+          depth += 1;
+        } else if (line[cursor] === ')') {
+          depth -= 1;
+        }
+        cursor += 1;
+      }
+      if (depth === 0) {
+        out += ' '.repeat(cursor - i);
+        i = cursor;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function extractRuntimeMentionsFromLine(
+  rawLine: string,
+  sourcePath: string,
+  lineNumber: number,
+): readonly ExtractedDocumentRuntimeMention[] {
+  if (rawLine.length > MAX_COMMAND_LINE_LENGTH) {
+    return [];
+  }
+  const text = sanitizeLineForRuntimeMentions(rawLine);
+  const mentions: ExtractedDocumentRuntimeMention[] = [];
+  const consumedNodeSpans: Array<readonly [number, number]> = [];
+
+  const isConsumed = (start: number, end: number): boolean =>
+    consumedNodeSpans.some(([s, e]) => start < e && end > s);
+
+  const normalizeMention = (raw: string, qualifier?: string): string => {
+    const cleaned = raw.trim().replace(/\s+/g, ' ');
+    if (
+      qualifier !== undefined &&
+      qualifier.trim().length > 0 &&
+      !/^(?:>=|<=|>|<|\^|~)/.test(cleaned) &&
+      !cleaned.endsWith('+')
+    ) {
+      return `>=${cleaned}`.slice(0, 48);
+    }
+    return cleaned.slice(0, 48);
+  };
+
+  NODE_DUAL_VERSION_PATTERN.lastIndex = 0;
+  for (const m of text.matchAll(NODE_DUAL_VERSION_PATTERN)) {
+    const v1 = m[1];
+    const v2 = m[2];
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (v1 !== undefined && v2 !== undefined) {
+      consumedNodeSpans.push([start, end]);
+      mentions.push({
+        ecosystem: 'node',
+        rawVersion: normalizeMention(`${v1} || ${v2}`),
+        file: sourcePath,
+        line: lineNumber,
+      });
+    }
+  }
+
+  NODE_SINGLE_VERSION_PATTERN.lastIndex = 0;
+  for (const m of text.matchAll(NODE_SINGLE_VERSION_PATTERN)) {
+    const v = m[1];
+    const qualifier = m[2];
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (v !== undefined && !isConsumed(start, end)) {
+      consumedNodeSpans.push([start, end]);
+      mentions.push({
+        ecosystem: 'node',
+        rawVersion: normalizeMention(v, qualifier),
+        file: sourcePath,
+        line: lineNumber,
+      });
+    }
+  }
+
+  NODE_SHORT_VERSION_PATTERN.lastIndex = 0;
+  for (const m of text.matchAll(NODE_SHORT_VERSION_PATTERN)) {
+    const v = m[1];
+    const qualifier = m[2];
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (v !== undefined && !isConsumed(start, end)) {
+      // Avoid plain `"Node 20"` with neither prefix, suffix, nor qualifier.
+      const hasMarker =
+        /^(?:>=|<=|>|<|\^|~|v)/i.test(v) || /(?:\.x|\.\*|\+)$/i.test(v) || qualifier !== undefined;
+      if (hasMarker) {
+        mentions.push({
+          ecosystem: 'node',
+          rawVersion: normalizeMention(v, qualifier),
+          file: sourcePath,
+          line: lineNumber,
+        });
+      }
+    }
+  }
+
+  PHP_VERSION_MENTION_PATTERN.lastIndex = 0;
+  for (const m of text.matchAll(PHP_VERSION_MENTION_PATTERN)) {
+    const v = m[1];
+    const qualifier = m[2];
+    if (v !== undefined) {
+      mentions.push({
+        ecosystem: 'php',
+        rawVersion: normalizeMention(v, qualifier),
+        file: sourcePath,
+        line: lineNumber,
+      });
+    }
+  }
+
+  JAVA_VERSION_MENTION_PATTERN.lastIndex = 0;
+  for (const m of text.matchAll(JAVA_VERSION_MENTION_PATTERN)) {
+    const v = m[1];
+    const qualifier = m[2];
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (v !== undefined) {
+      mentions.push({
+        ecosystem: 'java',
+        rawVersion: normalizeMention(v, qualifier),
+        role: classifyJavaMentionRole(text, start, end),
+        file: sourcePath,
+        line: lineNumber,
+      });
+    }
+  }
+
+  return mentions;
+}
+
 /**
  * Extracts recognizable setup/build/test commands and setup/config file references
  * from a single supported Markdown document in bounded linear time.
@@ -1111,6 +1442,8 @@ export function extractDocumentationSignals(
   options: ExtractDocumentationOptions = {},
 ): DocumentExtractionResult {
   const maxCommands = options.maxCommands ?? 100;
+  const maxInstallCommands = options.maxInstallCommands ?? maxCommands;
+  const maxRuntimeMentions = options.maxRuntimeMentions ?? maxCommands;
   const maxFileReferences = options.maxFileReferences ?? 100;
   const docDir = directoryOf(sourcePath);
 
@@ -1118,14 +1451,19 @@ export function extractDocumentationSignals(
   const lines = normalized.split(/\r?\n/);
 
   const commands: ExtractedDocumentCommand[] = [];
+  const installCommands: ExtractedInstallCommand[] = [];
+  const runtimeMentions: ExtractedDocumentRuntimeMention[] = [];
   const fileReferences: ExtractedFileReference[] = [];
   const diagnostics: DocumentationDiagnostic[] = [];
 
   let commandsTruncated = false;
+  let installCommandsTruncated = false;
+  let runtimeMentionsTruncated = false;
   let fileReferencesTruncated = false;
   let activeFence: ParsedFence | undefined;
   let activeFenceStartLine = 0;
   let activeFenceCommandIndices: number[] = [];
+  let activeFenceInstallIndices: number[] = [];
 
   const pushCommand = (cmd: ExtractedDocumentCommand): void => {
     if (commands.length >= maxCommands) {
@@ -1137,6 +1475,26 @@ export function extractDocumentationSignals(
     if (activeFence !== undefined) {
       activeFenceCommandIndices.push(idx);
     }
+  };
+
+  const pushInstallCommand = (cmd: ExtractedInstallCommand): void => {
+    if (installCommands.length >= maxInstallCommands) {
+      installCommandsTruncated = true;
+      return;
+    }
+    const idx = installCommands.length;
+    installCommands.push(cmd);
+    if (activeFence !== undefined) {
+      activeFenceInstallIndices.push(idx);
+    }
+  };
+
+  const pushRuntimeMention = (mention: ExtractedDocumentRuntimeMention): void => {
+    if (runtimeMentions.length >= maxRuntimeMentions) {
+      runtimeMentionsTruncated = true;
+      return;
+    }
+    runtimeMentions.push(mention);
   };
 
   const pushFileRef = (ref: ExtractedFileReference): void => {
@@ -1191,6 +1549,7 @@ export function extractDocumentationSignals(
         activeFence = undefined;
         activeFenceStartLine = 0;
         activeFenceCommandIndices = [];
+        activeFenceInstallIndices = [];
         continue;
       }
 
@@ -1205,6 +1564,16 @@ export function extractDocumentationSignals(
             line: lineNumber,
             source: 'code_fence',
           });
+        } else {
+          const installCandidate = parseInstallCommandLine(line, 'code_fence');
+          if (installCandidate !== undefined) {
+            pushInstallCommand({
+              ...installCandidate,
+              file: sourcePath,
+              line: lineNumber,
+              source: 'code_fence',
+            });
+          }
         }
       }
       continue;
@@ -1215,6 +1584,7 @@ export function extractDocumentationSignals(
       activeFence = opened;
       activeFenceStartLine = lineNumber;
       activeFenceCommandIndices = [];
+      activeFenceInstallIndices = [];
       continue;
     }
 
@@ -1232,6 +1602,17 @@ export function extractDocumentationSignals(
         continue;
       }
 
+      const installCandidate = parseInstallCommandLine(span, 'inline_code');
+      if (installCandidate !== undefined) {
+        pushInstallCommand({
+          ...installCandidate,
+          file: sourcePath,
+          line: lineNumber,
+          source: 'inline_code',
+        });
+        continue;
+      }
+
       if (isRecognizedInlineFileReference(span)) {
         handleFileTarget(span, 'inline_code', lineNumber);
       }
@@ -1239,6 +1620,10 @@ export function extractDocumentationSignals(
 
     for (const target of inline.linkTargets) {
       handleFileTarget(target, 'markdown_link', lineNumber);
+    }
+
+    for (const mention of extractRuntimeMentionsFromLine(line, sourcePath, lineNumber)) {
+      pushRuntimeMention(mention);
     }
   }
 
@@ -1261,13 +1646,26 @@ export function extractDocumentationSignals(
         };
       }
     }
+    for (const installIdx of activeFenceInstallIndices) {
+      const existing = installCommands[installIdx];
+      if (existing !== undefined) {
+        installCommands[installIdx] = {
+          ...existing,
+          supported: false,
+        };
+      }
+    }
   }
 
   return {
     commands,
+    installCommands,
+    runtimeMentions,
     fileReferences,
     diagnostics,
     commandsTruncated,
+    installCommandsTruncated,
+    runtimeMentionsTruncated,
     fileReferencesTruncated,
     hasUnclosedCodeFence,
   };

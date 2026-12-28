@@ -11,11 +11,43 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 4 — Fingerprinting and Profile Selection:** `COMPLETE / MERGED`
 - **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `COMPLETE / MERGED`
 - **Phase 6 — Environment Consistency:** `COMPLETE / MERGED`
-- **Phase 7 — Documentation Consistency:** `IN PROGRESS`
+- **Phase 7 — Documentation Consistency:** `COMPLETE / MERGED`
+- **Phase 8 — Configuration Cross-Validation:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, and bounded documentation consistency checks are implemented. Cross-file configuration validation, `initscope.config.json` parsing, CLI report rendering, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, and normalized configuration cross-validation are implemented. Repository configuration (`initscope.config.json`), CLI report rendering, exit-code integration, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Configuration Cross-Validation (Phase 8)
+
+Exported from `src/core/configuration` and re-exported from `src/index.ts` (independent of Commander.js and CLI presentation; zero new dependencies added):
+
+- **`evaluateConfigurationCrossValidation(discovery, metadata, options?)`** — Connects related declarations across files using Phase 3 `DiscoveryResult`, Phase 5 `RepositoryMetadataResult`, Phase 6 `evaluateEnvironmentConsistency`, and Phase 7 `evaluateDocumentationConsistency` (or caller-supplied precomputed `documentationResult` / `environmentResult` to avoid re-reading files). Never executes target commands, opens `.env` secrets, accesses the network, or performs direct filesystem reads.
+- **Runtime version consistency (`RNT001`–`RNT003`):** Uses bounded interval-based constraint parsing (`parseNodeConstraint`, `parsePhpConstraint`, `parseJavaConstraint`, `rangesIntersect`) so compatible ranges never trigger false warnings merely because text differs:
+  - **Node.js (`RNT001`):** compares `package.json` `engines.node`, `.nvmrc`, `.node-version`, and recognizable Markdown runtime mentions (aliases such as `lts/*` and unsupported syntax emit `not_checked`).
+  - **PHP (`RNT002`):** compares `composer.json` `require.php`, `config.platform.php`, `.php-version`, and recognizable docs using Composer tilde/caret semantics (`~8.1` allows `8.x`, `~8.1.2` locks minor). `config.platform.php` is treated as a simulated Composer platform version: violating `require.php` warns, while differing from `.php-version` without violating `require.php` reports `not_checked`.
+  - **Java (`RNT003`):** compares Maven/Gradle declarations and documented versions respecting semantic roles (`release`, `source`, `target`, `java.version` property, and JDK `toolchain`). A newer JDK toolchain building an older target/release is valid. Generic or runtime documentation mentions (e.g. `Requires Java 21 or newer`) that differ from a declared JDK toolchain or allow versions newer than bytecode target/source/release report `not_checked` rather than a definite warning; explicit build/compiler JDK mentions (e.g. `Build with JDK 21`) compare directly against declared toolchains, and strictly incompatible bytecode requirements (e.g. `Requires Java 17` vs `release 21`) emit a warning. `pluginManagement` and unresolved expressions also emit `not_checked`.
+- **Package-manager consistency (`CFG001`, `CFG002`):** compares `npm`, `pnpm`, and `yarn` across `package.json` `packageManager`, lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`), and documented install commands. Respects root-workspace layouts (nested packages without local lockfiles under a single root lockfile do not warn); distinguishes absent root evidence from conflicting or unsupported root evidence (propagating `not_checked` with `AMBIGUOUS_PROJECT_SCOPE` to dependent nested workspace checks). Absent evidence and unsupported managers (such as Bun) emit `not_checked` rather than warnings.
+- **Build configuration consistency (`CFG003`) & Phase 6/7 reuse:** flags dual Maven + Gradle build files in the same directory and inconsistent wrapper script/properties pairs (downgrading missing properties/scripts to `not_checked` when discovery is incomplete, `UNREADABLE_DIRECTORY` affects the path, or metadata is truncated). Reuses Phase 7 `DOC001`–`DOC005` and Phase 6 `ENV001`–`ENV003` findings directly without duplication.
+- **Consolidated, schema-valid output:** multiple conflicting declarations within a project scope consolidate into a single finding naming every contributing file and normalized value, bounded by `DEFAULT_CONFIGURATION_LIMITS` (`maxFindings: 500`, `maxDiagnostics: 500`, `maxDeclarationsPerProject: 100`).
+- **Deferred:** Dockerfile and Docker Compose relationship checks (**FR-009**, `DKR` rules) remain explicitly deferred and are not implemented in Phase 8.
+
+### Configuration Cross-Validation Rule IDs (`CONFIGURATION_RULES`)
+
+| Rule ID  | Category        | Status                    | Severity           | Support Level | Meaning                                                                                                                                |
+| -------- | --------------- | ------------------------- | ------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `RNT001` | `runtime`       | `warning` / `not_checked` | `warning` / `info` | `stable`      | Node.js runtime declarations conflict across `engines.node`, `.nvmrc`, `.node-version`, and docs (`not_checked` for aliases/ambiguous) |
+| `RNT002` | `runtime`       | `warning` / `not_checked` | `warning` / `info` | `stable`      | PHP declarations conflict across `require.php`, `config.platform.php`, `.php-version`, and docs (`platform.php` semantics honored)     |
+| `RNT003` | `runtime`       | `warning` / `not_checked` | `warning` / `info` | `stable`      | Java declarations conflict respecting semantic roles (`release`, `source`, `target`, `toolchain`, `pluginManagement`, and docs)        |
+| `CFG001` | `configuration` | `warning` / `not_checked` | `warning` / `info` | `stable`      | Node.js `packageManager` and lockfiles conflict within the same project scope (workspace layouts respected; Bun `not_checked`)         |
+| `CFG002` | `configuration` | `warning` / `not_checked` | `warning` / `info` | `stable`      | Documented install command conflicts with project package-manager evidence (`not_checked` when missing, unsupported, or ambiguous)     |
+| `CFG003` | `configuration` | `warning` / `not_checked` | `warning` / `info` | `stable`      | Dual Maven + Gradle build files in the same directory or inconsistent wrapper script/properties configuration                          |
+
+### Phase 8 Limitations
+
+- Prerelease tags, Node aliases (`lts/*`, `node`), Composer `!=` / stability flags (`@dev`, `dev-*`), dynamic Gradle/Maven expressions, and Bun lockfiles are reported conservatively as `not_checked`.
+- Runtime mention extraction in Markdown is intentionally conservative (requires recognizable `Node.js`, `PHP`, or `Java`/`JDK`/`OpenJDK` version phrases outside code fences and URLs).
+- Does not verify locally installed tool versions, run target build commands, or inspect Dockerfile/Compose relationships (FR-009).
 
 ## Documentation Consistency (Phase 7)
 
@@ -315,9 +347,9 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No cross-file configuration validation rules (Phase 8), CLI JSON/terminal report output (Phase 10), `initscope.config.json` parsing (Phase 9), or local scan history (Phase 11) exist yet.
+- No `initscope.config.json` parsing (Phase 9), CLI JSON/terminal report output or exit-code integration (Phase 10), or local scan history (Phase 11) exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
-- FR-009 (Dockerfile and Docker Compose relationship checks) and FR-012 (self-contained HTML report generation) remain deferred.
+- FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
 
 ## Available Development Commands

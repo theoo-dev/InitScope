@@ -45,6 +45,37 @@ export interface ExtractedDocumentCommand {
   readonly source: DocumentedCommandSource;
 }
 
+export type InstallCommandManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+/**
+ * Normalized package-manager installation command extracted from Markdown documentation.
+ * Raw command lines are intentionally never retained.
+ */
+export interface ExtractedInstallCommand {
+  readonly manager: InstallCommandManager;
+  readonly supported: boolean;
+  readonly file: string;
+  readonly line: number;
+  readonly source: DocumentedCommandSource;
+}
+
+export type DocumentRuntimeEcosystem = 'node' | 'php' | 'java';
+
+export type DocumentRuntimeRole = 'unspecified' | 'build_jdk' | 'runtime';
+
+/**
+ * Normalized runtime version mention extracted from Markdown documentation prose.
+ * Only the concise version expression is retained (never the full Markdown line).
+ */
+export interface ExtractedDocumentRuntimeMention {
+  readonly ecosystem: DocumentRuntimeEcosystem;
+  readonly rawVersion: string;
+  /** Semantic role inferred conservatively for Java mentions; omitted for Node/PHP mentions. */
+  readonly role?: DocumentRuntimeRole;
+  readonly file: string;
+  readonly line: number;
+}
+
 export type FileReferenceKind = 'markdown_link' | 'inline_code';
 
 /**
@@ -162,6 +193,8 @@ export interface DocumentationEvaluationResult {
   readonly findings: readonly Finding[];
   readonly documentsAnalyzed: readonly string[];
   readonly extractedCommands: readonly ExtractedDocumentCommand[];
+  readonly extractedInstallCommands: readonly ExtractedInstallCommand[];
+  readonly extractedRuntimeMentions: readonly ExtractedDocumentRuntimeMention[];
   readonly extractedFileReferences: readonly ExtractedFileReference[];
   readonly limits: DocumentationLimits;
   readonly stats: DocumentationStats;

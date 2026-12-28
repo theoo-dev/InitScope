@@ -15,9 +15,14 @@ export {
   type DocumentedCommandRunner,
   type DocumentedCommandSource,
   type DocumentedCommandUncertaintyReason,
+  type DocumentRuntimeEcosystem,
+  type DocumentRuntimeRole,
   type ExtractedDocumentCommand,
+  type ExtractedDocumentRuntimeMention,
   type ExtractedFileReference,
+  type ExtractedInstallCommand,
   type FileReferenceKind,
+  type InstallCommandManager,
 } from './types.js';
 
 export {

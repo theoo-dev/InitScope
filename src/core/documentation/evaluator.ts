@@ -28,7 +28,9 @@ import {
   type DocumentationEvaluationResult,
   type DocumentationTruncationReason,
   type ExtractedDocumentCommand,
+  type ExtractedDocumentRuntimeMention,
   type ExtractedFileReference,
+  type ExtractedInstallCommand,
 } from './types.js';
 
 const SUPPORTED_DOC_BASENAMES: ReadonlySet<string> = new Set([
@@ -375,6 +377,8 @@ export async function evaluateDocumentationConsistency(
   const allDocuments = metadataDocsSorted;
   const documentsAnalyzed: string[] = [];
   const extractedCommands: ExtractedDocumentCommand[] = [];
+  const extractedInstallCommands: ExtractedInstallCommand[] = [];
+  const extractedRuntimeMentions: ExtractedDocumentRuntimeMention[] = [];
   const extractedFileReferences: ExtractedFileReference[] = [];
 
   let aggregateBytesRead = 0;
@@ -551,16 +555,28 @@ export async function evaluateDocumentationConsistency(
     }
 
     const remainingCommands = Math.max(0, limits.maxTotalCommands - extractedCommands.length);
+    const remainingInstallCommands = Math.max(
+      0,
+      limits.maxTotalCommands - extractedInstallCommands.length,
+    );
+    const remainingRuntimeMentions = Math.max(
+      0,
+      limits.maxTotalCommands - extractedRuntimeMentions.length,
+    );
     const remainingRefs = Math.max(
       0,
       limits.maxTotalFileReferences - extractedFileReferences.length,
     );
 
     const perDocCommandCap = Math.min(limits.maxCommandsPerDocument, remainingCommands);
+    const perDocInstallCap = Math.min(limits.maxCommandsPerDocument, remainingInstallCommands);
+    const perDocRuntimeCap = Math.min(limits.maxCommandsPerDocument, remainingRuntimeMentions);
     const perDocRefCap = Math.min(limits.maxFileReferencesPerDocument, remainingRefs);
 
     const extracted = extractDocumentationSignals(readResult.content, doc.sourcePath, {
       maxCommands: perDocCommandCap,
+      maxInstallCommands: perDocInstallCap,
+      maxRuntimeMentions: perDocRuntimeCap,
       maxFileReferences: perDocRefCap,
     });
 
@@ -574,6 +590,28 @@ export async function evaluateDocumentationConsistency(
       recordTruncation(
         reason,
         `Documentation command extraction limit (${reason}) reached.`,
+        doc.sourcePath,
+      );
+    }
+    if (extracted.installCommandsTruncated) {
+      const reason: DocumentationTruncationReason =
+        remainingInstallCommands < limits.maxCommandsPerDocument
+          ? 'max_total_commands'
+          : 'max_commands_per_document';
+      recordTruncation(
+        reason,
+        `Documentation install command extraction limit (${reason}) reached.`,
+        doc.sourcePath,
+      );
+    }
+    if (extracted.runtimeMentionsTruncated) {
+      const reason: DocumentationTruncationReason =
+        remainingRuntimeMentions < limits.maxCommandsPerDocument
+          ? 'max_total_commands'
+          : 'max_commands_per_document';
+      recordTruncation(
+        reason,
+        `Documentation runtime mention extraction limit (${reason}) reached.`,
         doc.sourcePath,
       );
     }
@@ -609,6 +647,8 @@ export async function evaluateDocumentationConsistency(
     }
 
     extractedCommands.push(...extracted.commands);
+    extractedInstallCommands.push(...extracted.installCommands);
+    extractedRuntimeMentions.push(...extracted.runtimeMentions);
     extractedFileReferences.push(...extracted.fileReferences);
   }
 
@@ -620,6 +660,21 @@ export async function evaluateDocumentationConsistency(
       compareOrdinal(a.family, b.family) ||
       compareOrdinal(a.runner, b.runner) ||
       compareOrdinal(a.target ?? '', b.target ?? ''),
+  );
+  extractedInstallCommands.sort(
+    (a, b) =>
+      compareOrdinal(a.file, b.file) ||
+      a.line - b.line ||
+      compareOrdinal(a.manager, b.manager) ||
+      compareOrdinal(a.source, b.source),
+  );
+  extractedRuntimeMentions.sort(
+    (a, b) =>
+      compareOrdinal(a.file, b.file) ||
+      a.line - b.line ||
+      compareOrdinal(a.ecosystem, b.ecosystem) ||
+      compareOrdinal(a.rawVersion, b.rawVersion) ||
+      compareOrdinal(a.role ?? '', b.role ?? ''),
   );
   extractedFileReferences.sort(
     (a, b) =>
@@ -1175,6 +1230,8 @@ export async function evaluateDocumentationConsistency(
     findings,
     documentsAnalyzed,
     extractedCommands,
+    extractedInstallCommands,
+    extractedRuntimeMentions,
     extractedFileReferences,
     limits,
     stats: {

@@ -554,4 +554,57 @@ describe('extractDocumentationSignals', () => {
     expect(result.diagnostics).toHaveLength(1);
     expect(result.diagnostics[0]?.code).toBe('INVALID_FILE_REFERENCE');
   });
+
+  it('classifies Java runtime mention semantic roles conservatively', () => {
+    const markdown = [
+      'Requires Java 21 or newer.',
+      'Requires JDK 17.',
+      'Build with JDK 21.',
+      'Requires compiler JDK 21.',
+      'Compile with Java 21 or newer.',
+      'Requires Java 21 toolchain.',
+      'Runs on Java 17 or newer.',
+      'Requires Java 17 runtime.',
+      'Build with JDK 21 (runtime Java 17).',
+      'Build with Java 21 at runtime.',
+      'Requires Java 17. Build with JDK 21.',
+      'This Maven project requires Java 21.',
+      'Compile Java 17 bytecode with JDK 21.',
+      'Build Java 17 applications with JDK 21.',
+      'Maven Java 17 project.',
+      'Gradle Java 17 library.',
+      'Java 17 compiler target.',
+      'Java 17 compiler source.',
+      'Java 17 compiler release.',
+      'Java 17 compiler level.',
+    ].join('\n');
+
+    const result = extractDocumentationSignals(markdown, 'README.md');
+    expect(result.runtimeMentions).toEqual([
+      { ecosystem: 'java', rawVersion: '>=21', role: 'unspecified', file: 'README.md', line: 1 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 2 },
+      { ecosystem: 'java', rawVersion: '21', role: 'build_jdk', file: 'README.md', line: 3 },
+      { ecosystem: 'java', rawVersion: '21', role: 'build_jdk', file: 'README.md', line: 4 },
+      { ecosystem: 'java', rawVersion: '>=21', role: 'build_jdk', file: 'README.md', line: 5 },
+      { ecosystem: 'java', rawVersion: '21', role: 'build_jdk', file: 'README.md', line: 6 },
+      { ecosystem: 'java', rawVersion: '>=17', role: 'runtime', file: 'README.md', line: 7 },
+      { ecosystem: 'java', rawVersion: '17', role: 'runtime', file: 'README.md', line: 8 },
+      { ecosystem: 'java', rawVersion: '21', role: 'build_jdk', file: 'README.md', line: 9 },
+      { ecosystem: 'java', rawVersion: '17', role: 'runtime', file: 'README.md', line: 9 },
+      { ecosystem: 'java', rawVersion: '21', role: 'unspecified', file: 'README.md', line: 10 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 11 },
+      { ecosystem: 'java', rawVersion: '21', role: 'build_jdk', file: 'README.md', line: 11 },
+      { ecosystem: 'java', rawVersion: '21', role: 'unspecified', file: 'README.md', line: 12 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 13 },
+      { ecosystem: 'java', rawVersion: '21', role: 'unspecified', file: 'README.md', line: 13 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 14 },
+      { ecosystem: 'java', rawVersion: '21', role: 'unspecified', file: 'README.md', line: 14 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 15 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 16 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 17 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 18 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 19 },
+      { ecosystem: 'java', rawVersion: '17', role: 'unspecified', file: 'README.md', line: 20 },
+    ]);
+  });
 });
