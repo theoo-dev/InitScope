@@ -31,6 +31,7 @@ export type DiscoveryDiagnosticCode =
   | 'UNREADABLE_DIRECTORY'
   | 'SENSITIVE_FILE_BLOCKED'
   | 'EXCLUDED_BY_DEFAULT'
+  | 'EXCLUDED_BY_CONFIG'
   | 'EXCLUDED_BY_GITIGNORE'
   | 'MAX_FILES_REACHED'
   | 'MAX_DEPTH_REACHED'
@@ -55,6 +56,7 @@ export interface DiscoveryStats {
   readonly symlinksSkipped: number;
   readonly unsupportedEntriesSkipped: number;
   readonly excludedByDefaultCount: number;
+  readonly excludedByConfigCount?: number;
   readonly excludedByGitignoreCount: number;
   readonly diagnosticsRecorded: number;
   readonly diagnosticsSuppressed: number;
@@ -160,6 +162,7 @@ export type DiscoveryClock = () => number;
 export interface DiscoveryOptions {
   readonly cwd?: string;
   readonly limits?: Partial<DiscoveryLimits>;
+  readonly excludePatterns?: readonly string[];
   readonly fs?: DiscoveryFsAdapter;
   readonly clock?: DiscoveryClock;
   readonly caseInsensitive?: boolean;

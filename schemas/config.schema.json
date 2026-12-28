@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://initscope.dev/schemas/config.schema.json",
+  "title": "InitScope Repository Configuration",
+  "description": "Schema for optional target-repository initscope.config.json files (version 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Configuration schema version. Must be 1."
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["auto", "node", "php", "java", "full-stack", "library", "generic"],
+      "description": "Default validation profile for the repository (containerized is deferred under FR-009)."
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Repository discovery exclusions and safe resource limits.",
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "Additional repository-relative exclusion patterns (strictly additive; cannot negate built-in or .gitignore exclusions).",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional bounded traversal limits for repository discovery.",
+          "properties": {
+            "maxFiles": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            },
+            "maxFileSizeBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10485760
+            },
+            "maxDepth": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "maxDurationMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300000
+            }
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Enable or disable implemented static validation groups (Docker relationship checks remain deferred under FR-009).",
+      "properties": {
+        "environmentConsistency": {
+          "type": "boolean"
+        },
+        "documentationConsistency": {
+          "type": "boolean"
+        },
+        "configurationCrossValidation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Environment consistency settings. Store variable names only — never secret values.",
+      "properties": {
+        "required": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "Explicitly required environment variable names that must appear in applicable example env files.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        }
+      }
+    },
+    "failurePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Default failure threshold policy for scan completion.",
+      "properties": {
+        "failOn": {
+          "type": "string",
+          "enum": ["error", "warning"],
+          "description": "Minimum finding severity/status threshold that triggers a failing exit code."
+        }
+      }
+    }
+  }
+}

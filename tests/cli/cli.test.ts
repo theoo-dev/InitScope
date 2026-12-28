@@ -371,8 +371,65 @@ describe('InitScope CLI shell', () => {
     });
   });
 
+  describe('config init and scan configuration loading', () => {
+    it('creates a valid starter initscope.config.json in cwd or explicit path and refuses to overwrite', async () => {
+      const result = await invokeCli(['config', 'init'], { cwd: tempRoot });
+      expect(result.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(result.stdout).toContain('Created initscope.config.json');
+      expect(result.stderr).toBe('');
+
+      const created = JSON.parse(
+        await readFile(path.join(tempRoot, 'initscope.config.json'), 'utf8'),
+      ) as { version: number; profile: string };
+      expect(created.version).toBe(1);
+      expect(created.profile).toBe('auto');
+
+      const duplicate = await invokeCli(['config', 'init', tempRoot]);
+      expect(duplicate.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(duplicate.stderr).toContain('Error [CONFIG_ALREADY_EXISTS]:');
+    });
+
+    it('rejects malformed or out-of-root config during scan and bypasses auto config with --no-config', async () => {
+      await writeFile(path.join(tempRoot, 'initscope.config.json'), '{ invalid json', 'utf8');
+
+      const badAuto = await invokeCli(['scan', tempRoot]);
+      expect(badAuto.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(badAuto.stderr).toContain('Error [INVALID_CONFIG]:');
+
+      const bypassed = await invokeCli(['scan', tempRoot, '--no-config']);
+      expect(bypassed.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(bypassed.stderr).toContain('Error [NOT_IMPLEMENTED]:');
+
+      const missingExplicit = await invokeCli(['scan', tempRoot, '--config', 'missing.json']);
+      expect(missingExplicit.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(missingExplicit.stderr).toContain('Error [INVALID_CONFIG]:');
+
+      const escapedExplicit = await invokeCli(['scan', tempRoot, '--config', '../outside.json']);
+      expect(escapedExplicit.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(escapedExplicit.stderr).toContain('Error [INVALID_CONFIG]:');
+    });
+
+    it('passes explicit CLI overrides separately from defaults to the scan handler', async () => {
+      const contexts: Array<{ profile?: string; failOn?: string } | undefined> = [];
+      const handlers: CliHandlers = {
+        scan: async (_request, context) => {
+          contexts.push(context?.cliOverrides);
+          return EXIT_CODES.SUCCESS;
+        },
+        listProfiles: async () => EXIT_CODES.SUCCESS,
+        listHistory: async () => EXIT_CODES.SUCCESS,
+        initConfig: async () => EXIT_CODES.SUCCESS,
+      };
+
+      await invokeCli(['scan', tempRoot], { handlers });
+      await invokeCli(['scan', tempRoot, '--profile', 'auto', '--fail-on', 'error'], { handlers });
+
+      expect(contexts).toEqual([{}, { profile: 'auto', failOn: 'error' }]);
+    });
+  });
+
   describe('not-yet-implemented commands and exit code contract', () => {
-    it.each([{ argv: ['profiles', 'list'] }, { argv: ['history'] }, { argv: ['config', 'init'] }])(
+    it.each([{ argv: ['profiles', 'list'] }, { argv: ['history'] }])(
       'returns NOT_IMPLEMENTED and exit 2 for $argv',
       async ({ argv }) => {
         const result = await invokeCli(argv);

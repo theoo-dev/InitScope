@@ -2,8 +2,10 @@ import path from 'node:path';
 
 import type { FileInventoryItem } from '../domain/index.js';
 import {
+  createConfigExclusionMatcher,
   createGitignoreLayer,
   isDefaultExcludedDirectory,
+  isExcludedByConfig,
   isIgnoredByGitignoreLayers,
   type GitignoreLayer,
 } from './exclusions.js';
@@ -107,6 +109,10 @@ export async function discoverRepository(
   const clock = options.clock ?? defaultDiscoveryClock;
   const limits = validateLimits(options.limits);
   const caseInsensitive = options.caseInsensitive ?? process.platform === 'win32';
+  const configExclusionMatcher =
+    options.excludePatterns !== undefined && options.excludePatterns.length > 0
+      ? createConfigExclusionMatcher(options.excludePatterns, { caseInsensitive })
+      : undefined;
 
   const startTime = clock();
   const canonicalRootPath = await resolveRepositoryRoot(targetPath, {
@@ -130,6 +136,7 @@ export async function discoverRepository(
   let symlinksSkipped = 0;
   let unsupportedEntriesSkipped = 0;
   let excludedByDefaultCount = 0;
+  let excludedByConfigCount = 0;
   let excludedByGitignoreCount = 0;
   let diagnosticsSuppressed = 0;
   let stopTraversal = false;
@@ -323,6 +330,16 @@ export async function discoverRepository(
           continue;
         }
 
+        if (isExcludedByConfig(configExclusionMatcher, entryRelPosix, true)) {
+          excludedByConfigCount += 1;
+          recordDiagnostic({
+            code: 'EXCLUDED_BY_CONFIG',
+            message: 'Directory excluded by repository configuration.',
+            path: entryRelPosix,
+          });
+          continue;
+        }
+
         if (isIgnoredByGitignoreLayers(activeLayers, entryRelPosix, true)) {
           excludedByGitignoreCount += 1;
           recordDiagnostic({
@@ -412,6 +429,16 @@ export async function discoverRepository(
       }
 
       if (entry.isFile()) {
+        if (isExcludedByConfig(configExclusionMatcher, entryRelPosix, false)) {
+          excludedByConfigCount += 1;
+          recordDiagnostic({
+            code: 'EXCLUDED_BY_CONFIG',
+            message: 'File excluded by repository configuration.',
+            path: entryRelPosix,
+          });
+          continue;
+        }
+
         if (isIgnoredByGitignoreLayers(activeLayers, entryRelPosix, false)) {
           excludedByGitignoreCount += 1;
           recordDiagnostic({
@@ -511,6 +538,7 @@ export async function discoverRepository(
       symlinksSkipped,
       unsupportedEntriesSkipped,
       excludedByDefaultCount,
+      excludedByConfigCount,
       excludedByGitignoreCount,
       diagnosticsRecorded: diagnostics.length,
       diagnosticsSuppressed,

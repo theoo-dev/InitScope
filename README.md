@@ -12,11 +12,36 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 5 — Ecosystem Parsers and Normalized Metadata:** `COMPLETE / MERGED`
 - **Phase 6 — Environment Consistency:** `COMPLETE / MERGED`
 - **Phase 7 — Documentation Consistency:** `COMPLETE / MERGED`
-- **Phase 8 — Configuration Cross-Validation:** `IN PROGRESS`
+- **Phase 8 — Configuration Cross-Validation:** `COMPLETE / MERGED`
+- **Phase 9 — Repository Configuration (`initscope.config.json`):** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, and normalized configuration cross-validation are implemented. Repository configuration (`initscope.config.json`), CLI report rendering, exit-code integration, and local scan history are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, and optional repository configuration (`initscope.config.json` schema, loader, precedence, `config init`, and module integration helpers) are implemented. CLI report rendering, exit-code threshold integration, and local scan history are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Repository Configuration (Phase 9)
+
+Exported from `src/config` and re-exported from `src/index.ts` (independent of Commander.js; zero new dependencies added):
+
+- **Target-repository vs. dev configuration:** `initscope.config.json` is an **optional** policy file owned by the scanned repository. It is separate from InitScope's own development configs (`package.json`, `tsconfig.json`, ESLint, Prettier, Vitest).
+- **Schema & example:** [schemas/config.schema.json](schemas/config.schema.json) (JSON Schema Draft 2020-12, `version: 1`), [schemas/CONFIG_CONTRACT.md](schemas/CONFIG_CONTRACT.md), and [examples/initscope.config.example.json](examples/initscope.config.example.json).
+- **Discovery & flags:**
+  - **Automatic discovery:** inspects only root-level `initscope.config.json` (case-insensitive on Windows). Missing files fall back to built-in defaults without error; duplicate case variants fail with `AMBIGUOUS_CONFIG`.
+  - **`--config <path>`:** resolves an explicit path relative to the canonical target repository root. Must stay strictly inside the target root, cannot be a symlink or sensitive file, and must exist (`CONFIG_NOT_FOUND`).
+  - **`--no-config`:** skips automatic configuration discovery completely. Mutually exclusive with `--config`.
+- **Precedence (highest to lowest):** `CLI overrides > explicit config (--config) > auto-discovered root config > built-in defaults`. `ResolvedRepositoryConfig.origin` records the source of every configurable field.
+- **Supported properties & defaults:**
+  - `version` (required integer, must be `1`)
+  - `profile` (default `'auto'`; `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic`; `containerized` rejected as deferred under FR-009)
+  - `scan.exclude` (default `[]`; additive repository-relative patterns; max 200 entries; rejects `!` negations, `..`, drive/UNC prefixes, newlines, and NUL; built-in exclusions always run first)
+  - `scan.limits` (`maxFiles`: `10000` [`1..100000`], `maxFileSizeBytes`: `1048576` [`1..10485760`], `maxDepth`: `25` [`0..100`], `maxDurationMs`: `30000` [`1..300000`])
+  - `checks` (`environmentConsistency`, `documentationConsistency`, `configurationCrossValidation`, all default `true`; Docker check keys rejected as deferred under FR-009)
+  - `environment.required` (default `[]`; variable names only matching `^[A-Za-z_][A-Za-z0-9_]*$`; `KEY=value` rejected)
+  - `failurePolicy.failOn` (default `'error'`; `'error'` or `'warning'`)
+- **Starter template (`initscope config init [path]`):** writes a safe, schema-valid starter `initscope.config.json` atomically (`O_CREAT | O_EXCL`) and refuses to overwrite an existing file (`CONFIG_ALREADY_EXISTS`, exit `2`).
+- **Integration helpers:** `buildDiscoveryOptionsFromConfig`, `buildProfileSelectionOptionsFromConfig`, `buildEnvironmentOptionsFromConfig`, `buildConfigurationCrossValidationOptionsFromConfig`, and `getEnabledAnalysisChecks` wire config into Phases 3–8 without duplicating evaluators.
+- **Safety & errors:** uses Phase 3 `readBoundedUtf8File` (default max 64 KiB, hard cap 1 MiB), rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), rejects unknown properties and unsupported versions rather than silently ignoring them, and never echoes raw config file contents or absolute local paths in errors or `configFile`.
+- **Limitations:** Docker/Compose config toggles (`FR-009`) and HTML report options (`FR-012`) are deferred. CLI scanning itself (`initscope scan [path]`) validates config and target directory, then still returns `NOT_IMPLEMENTED` until Phase 10.
 
 ## Configuration Cross-Validation (Phase 8)
 
@@ -318,24 +343,24 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Available Commands (Current Status)
 
-| Command                      | Current Behavior                                                                                                                                                                                                                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initscope --help` (`-h`)    | Displays top-level help and exits `0`                                                                                                                                                                                                           |
-| `initscope --version` (`-V`) | Prints the version from `package.json` and exits `0`                                                                                                                                                                                            |
-| `initscope scan [path]`      | Validates CLI options and target directory (defaults to current working directory, supports Windows relative/absolute/drive-letter/spaced paths, rejects missing/file/inaccessible paths), then reports `Error [NOT_IMPLEMENTED]` and exits `2` |
-| `initscope profiles list`    | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                                                                                 |
-| `initscope history`          | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                                                                                 |
-| `initscope config init`      | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                                                                                 |
+| Command                        | Current Behavior                                                                                                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initscope --help` (`-h`)      | Displays top-level help and exits `0`                                                                                                                                              |
+| `initscope --version` (`-V`)   | Prints the version from `package.json` and exits `0`                                                                                                                               |
+| `initscope scan [path]`        | Validates CLI options, target directory, and repository configuration (`initscope.config.json` / `--config` / `--no-config`), then reports `Error [NOT_IMPLEMENTED]` and exits `2` |
+| `initscope profiles list`      | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                    |
+| `initscope history`            | Reports `Error [NOT_IMPLEMENTED]` and exits `2`                                                                                                                                    |
+| `initscope config init [path]` | Creates a safe starter `initscope.config.json` in `path` (or cwd) without overwriting existing files (`CONFIG_ALREADY_EXISTS`, exit `2`)                                           |
 
-## Planned `scan` Options (Validated Contract Only)
+## `scan` Options
 
-| Option                  | Allowed Values                                                    | Default    | Notes                                                                                                                         |
-| ----------------------- | ----------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--profile <name>`      | `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` | `auto`     | Validated only; profile evaluation is not yet implemented. `containerized` is rejected (deferred under FR-009).               |
-| `--format <format>`     | `terminal`, `json`                                                | `terminal` | Validated only; CLI report generation is not yet implemented. `html` is rejected (deferred under FR-012).                     |
-| `--config <path>`       | Non-empty path                                                    | —          | Validated only; `initscope.config.json` discovery and parsing are not yet implemented. Cannot be combined with `--no-config`. |
-| `--no-config`           | Flag                                                              | `false`    | Validated only; cannot be combined with `--config`.                                                                           |
-| `--fail-on <threshold>` | `error`, `warning`                                                | `error`    | Validated only; threshold evaluation against scan findings is not yet implemented.                                            |
+| Option                  | Allowed Values                                                    | Default    | Notes                                                                                                              |
+| ----------------------- | ----------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--profile <name>`      | `auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` | `auto`     | Validated only; profile evaluation is not yet implemented. `containerized` is rejected (deferred under FR-009).    |
+| `--format <format>`     | `terminal`, `json`                                                | `terminal` | Validated only; CLI report generation is not yet implemented. `html` is rejected (deferred under FR-012).          |
+| `--config <path>`       | Non-empty path                                                    | —          | Path to explicit `initscope.config.json` inside the target repository root. Cannot be combined with `--no-config`. |
+| `--no-config`           | Flag                                                              | `false`    | Disables automatic root `initscope.config.json` discovery. Cannot be combined with `--config`.                     |
+| `--fail-on <threshold>` | `error`, `warning`                                                | `error`    | Validated only; threshold evaluation against scan findings is not yet implemented.                                 |
 
 ## Exit Codes
 
@@ -347,7 +372,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- No `initscope.config.json` parsing (Phase 9), CLI JSON/terminal report output or exit-code integration (Phase 10), or local scan history (Phase 11) exist yet.
+- No CLI JSON/terminal report output or threshold exit-code integration (Phase 10) or local scan history (Phase 11) exist yet.
 - The `initscope scan` CLI command remains `NOT_IMPLEMENTED` until the later CLI integration/reporting phase.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
 - Linux support is deferred to the late-cycle compatibility phase.
