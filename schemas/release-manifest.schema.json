@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/theoo-dev/InitScope/schemas/release-manifest.schema.json",
+  "title": "InitScope Release Manifest",
+  "description": "Authenticated release manifest describing a portable InitScope Windows artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "version", "channel", "commit", "platform", "arch", "artifact"],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)-alpha(?:\\.(0|[1-9]\\d*))?$"
+    },
+    "channel": {
+      "const": "alpha"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "platform": {
+      "const": "win32"
+    },
+    "arch": {
+      "const": "x64"
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "kind", "size", "sha256"],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.(?:exe|zip)$"
+        },
+        "kind": {
+          "enum": ["exe", "zip"]
+        },
+        "entryRelativePath": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*\\.(?:exe|cjs)$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["kind"],
+            "properties": {
+              "kind": { "const": "exe" }
+            }
+          },
+          "then": {
+            "properties": {
+              "filename": { "type": "string", "pattern": "\\.exe$" },
+              "entryRelativePath": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["kind"],
+            "properties": {
+              "kind": { "const": "zip" }
+            }
+          },
+          "then": {
+            "required": ["entryRelativePath"],
+            "properties": {
+              "filename": { "type": "string", "pattern": "\\.zip$" },
+              "entryRelativePath": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*\\.(?:exe|cjs)$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

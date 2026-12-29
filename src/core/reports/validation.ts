@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { Ajv2020, type ErrorObject, type ValidateFunction } from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 
+import { readRuntimeTextAsset } from '../../runtime/assets.js';
 import { deriveScanSummary, type ScanReport, type ScanSummary } from '../domain/index.js';
 
 export const REPORT_SCHEMA_URL = new URL('../../../schemas/report.schema.json', import.meta.url);
@@ -39,7 +39,7 @@ let cachedValidator: ValidateFunction<ScanReport> | undefined;
 
 export function loadReportSchema(): Record<string, unknown> {
   if (cachedSchema === undefined) {
-    const raw = readFileSync(REPORT_SCHEMA_URL, 'utf8');
+    const raw = readRuntimeTextAsset('schemas/report.schema.json', REPORT_SCHEMA_URL);
     cachedSchema = JSON.parse(raw) as Record<string, unknown>;
   }
   return structuredClone(cachedSchema);

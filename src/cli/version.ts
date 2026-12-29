@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-
+import { readRuntimeTextAsset } from '../runtime/assets.js';
 import { CliError } from './errors.js';
 
 const PACKAGE_JSON_URL = new URL('../../package.json', import.meta.url);
@@ -7,7 +6,7 @@ const PACKAGE_JSON_URL = new URL('../../package.json', import.meta.url);
 export function readPackageVersion(): string {
   let raw: string;
   try {
-    raw = readFileSync(PACKAGE_JSON_URL, 'utf8');
+    raw = readRuntimeTextAsset('package.json', PACKAGE_JSON_URL);
   } catch (error) {
     throw new CliError('INTERNAL_ERROR', 'Unable to read package metadata.', {
       cause: error,
