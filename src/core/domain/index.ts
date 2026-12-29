@@ -41,13 +41,17 @@ export {
 export {
   REPORT_SCHEMA_VERSION,
   RULE_SET_VERSION,
+  SUPPORTED_REPORT_SCHEMA_VERSIONS,
   createScanReport,
   deriveScanSummary,
   type CreateScanReportInput,
+  type GitHubScanReportSource,
+  type LocalScanReportSource,
   type ReportSchemaVersion,
   type RuleSetVersion,
   type ScanReport,
   type ScanReportProject,
+  type ScanReportSource,
   type ScanReportTool,
   type ScanSummary,
 } from './reports.js';

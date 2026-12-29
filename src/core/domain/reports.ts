@@ -1,9 +1,11 @@
 import { normalizeFindings, type Finding } from './findings.js';
 import { normalizeProfiles, type ProfileId } from './types.js';
 
-export const REPORT_SCHEMA_VERSION = '1.0' as const;
+export const SUPPORTED_REPORT_SCHEMA_VERSIONS = ['1.0', '1.1'] as const;
 
-export type ReportSchemaVersion = typeof REPORT_SCHEMA_VERSION;
+export const REPORT_SCHEMA_VERSION = '1.1' as const;
+
+export type ReportSchemaVersion = (typeof SUPPORTED_REPORT_SCHEMA_VERSIONS)[number];
 
 /**
  * Semantic version of the implemented InitScope rule catalogue.
@@ -24,6 +26,20 @@ export interface ScanReportProject {
   readonly branch?: string;
 }
 
+export interface LocalScanReportSource {
+  readonly kind: 'local';
+}
+
+export interface GitHubScanReportSource {
+  readonly kind: 'github';
+  readonly repository: string;
+  readonly repositoryUrl: string;
+  readonly requestedRef: string;
+  readonly resolvedCommit: string;
+}
+
+export type ScanReportSource = LocalScanReportSource | GitHubScanReportSource;
+
 export interface ScanSummary {
   readonly total: number;
   readonly passed: number;
@@ -38,6 +54,8 @@ export interface ScanReport {
   readonly schemaVersion: ReportSchemaVersion;
   readonly tool: ScanReportTool;
   readonly project: ScanReportProject;
+  /** Source provenance descriptor (required in schema 1.1, absent in legacy schema 1.0). */
+  readonly source?: ScanReportSource;
   readonly profiles: readonly ProfileId[];
   readonly timestamp: string;
   readonly ruleSetVersion: string;
@@ -46,8 +64,10 @@ export interface ScanReport {
 }
 
 export interface CreateScanReportInput {
+  readonly schemaVersion?: ReportSchemaVersion;
   readonly tool: ScanReportTool;
   readonly project: ScanReportProject;
+  readonly source?: ScanReportSource;
   readonly profiles: readonly ProfileId[];
   readonly timestamp: string;
   readonly ruleSetVersion: string;
@@ -96,13 +116,30 @@ export function deriveScanSummary(findings: readonly Finding[]): ScanSummary {
   };
 }
 
+function toCanonicalSource(source: ScanReportSource): ScanReportSource {
+  if (source.kind === 'github') {
+    return {
+      kind: 'github',
+      repository: source.repository,
+      repositoryUrl: source.repositoryUrl,
+      requestedRef: source.requestedRef,
+      resolvedCommit: source.resolvedCommit,
+    };
+  }
+  return { kind: 'local' };
+}
+
 export function createScanReport(input: CreateScanReportInput): ScanReport {
+  const schemaVersion = input.schemaVersion ?? REPORT_SCHEMA_VERSION;
   const findings = normalizeFindings(input.findings);
   const profiles = normalizeProfiles(input.profiles);
   const summary = deriveScanSummary(findings);
 
+  const canonicalSource: ScanReportSource | undefined =
+    schemaVersion === '1.0' ? undefined : toCanonicalSource(input.source ?? { kind: 'local' });
+
   return {
-    schemaVersion: REPORT_SCHEMA_VERSION,
+    schemaVersion,
     tool: {
       name: input.tool.name,
       version: input.tool.version,
@@ -112,6 +149,7 @@ export function createScanReport(input: CreateScanReportInput): ScanReport {
       ...(input.project.commit !== undefined ? { commit: input.project.commit } : {}),
       ...(input.project.branch !== undefined ? { branch: input.project.branch } : {}),
     },
+    ...(canonicalSource !== undefined ? { source: canonicalSource } : {}),
     profiles,
     timestamp: input.timestamp,
     ruleSetVersion: input.ruleSetVersion,

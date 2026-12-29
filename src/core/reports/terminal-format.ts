@@ -1,5 +1,31 @@
+import type { ScanReport, ScanReportSource } from '../domain/index.js';
+
 export const DEFAULT_TERMINAL_WIDTH = 80;
 export const MIN_TERMINAL_WIDTH = 40;
+
+/**
+ * Formats canonical report source provenance for terminal and interactive display.
+ */
+export function formatReportSourceSummary(source: ScanReportSource | undefined): string {
+  if (source?.kind === 'github') {
+    return `GitHub (${source.repository} | ref: ${source.requestedRef} | commit: ${source.resolvedCommit.slice(0, 12)})`;
+  }
+  if (source?.kind === 'local') {
+    return 'Local';
+  }
+  return 'Legacy (schema 1.0)';
+}
+
+/**
+ * Formats a compact project/source label for scan history listings.
+ */
+export function formatHistoryProjectLabel(report: Pick<ScanReport, 'project' | 'source'>): string {
+  const { source, project } = report;
+  if (source?.kind === 'github') {
+    return `${source.repository} (${source.requestedRef}@${source.resolvedCommit.slice(0, 7)})`;
+  }
+  return project.name;
+}
 
 export const ANSI = {
   reset: '\u001b[0m',

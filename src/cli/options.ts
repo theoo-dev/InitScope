@@ -31,6 +31,8 @@ export interface RawScanOptions {
   readonly hasNoConfigFlag?: boolean;
   readonly hasNoHistoryFlag?: boolean;
   readonly failOn?: string;
+  readonly repo?: string;
+  readonly ref?: string;
 }
 
 export interface ValidatedScanOptions {
@@ -41,6 +43,8 @@ export interface ValidatedScanOptions {
   readonly noConfig: boolean;
   readonly noHistory: boolean;
   readonly failOn: FailOnOption;
+  readonly repo?: string;
+  readonly ref?: string;
 }
 
 export interface RawHistoryOptions {
@@ -129,6 +133,14 @@ export function validateScanOptions(raw: RawScanOptions): ValidatedScanOptions {
     });
   }
 
+  const repo = raw.repo;
+  const ref = raw.ref;
+  if (ref !== undefined && repo === undefined) {
+    throw new CliError('INVALID_ARGUMENT', 'Option "--ref" requires "--repo <repository>".', {
+      hint: 'Run with "--repo owner/repo --ref <branch|tag|commit>".',
+    });
+  }
+
   return {
     profile,
     format,
@@ -137,6 +149,8 @@ export function validateScanOptions(raw: RawScanOptions): ValidatedScanOptions {
     noConfig: hasNoConfig,
     noHistory: raw.hasNoHistoryFlag === true,
     failOn,
+    ...(repo !== undefined ? { repo } : {}),
+    ...(ref !== undefined ? { ref } : {}),
   };
 }
 

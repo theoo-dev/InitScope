@@ -1,6 +1,7 @@
 import type { DiscoveryFsAdapter } from '../../core/discovery/index.js';
 import type { HistoryFsAdapter } from '../../core/history/index.js';
 import type { ReportOutputFsAdapter } from '../../core/reports/index.js';
+import type { GitHubAcquisitionOptions } from '../../sources/index.js';
 import type { FailOnOption, ProfileOption } from '../options.js';
 import type { PathAccessAdapter } from '../path-validator.js';
 
@@ -64,6 +65,7 @@ export interface InteractiveAppContext {
   readonly historyDir?: string;
   readonly historyFs?: HistoryFsAdapter;
   readonly historyIdFactory?: () => string;
+  readonly githubAcquisition?: GitHubAcquisitionOptions;
   readonly terminal?: InteractiveTerminal;
   readonly stdout?: (chunk: string) => void;
   readonly stderr?: (chunk: string) => void;

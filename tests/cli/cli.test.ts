@@ -12,6 +12,8 @@ import { EXIT_CODES } from '../../src/cli/errors.js';
 import type { CliHandlers, ScanRequest } from '../../src/cli/handlers.js';
 import type { PathAccessAdapter } from '../../src/cli/path-validator.js';
 import { runCli } from '../../src/cli/program.js';
+import type { GitHubFetchLike } from '../../src/sources/index.js';
+import { buildTarGzBuffer } from '../helpers/tar-utils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,6 +40,7 @@ async function invokeCli(
     now?: () => string;
     isTTY?: boolean;
     env?: Readonly<Record<string, string | undefined>>;
+    githubAcquisition?: import('../../src/sources/index.js').GitHubAcquisitionOptions;
   } = {},
 ): Promise<CapturedRun> {
   let stdout = '';
@@ -54,6 +57,7 @@ async function invokeCli(
     now: options.now,
     isTTY: options.isTTY,
     env: options.env,
+    githubAcquisition: options.githubAcquisition,
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -561,7 +565,7 @@ describe('InitScope CLI shell', () => {
         ruleSetVersion: string;
         summary: { warnings: number; errors: number };
       };
-      expect(parsed.schemaVersion).toBe('1.0');
+      expect(parsed.schemaVersion).toBe('1.1');
       expect(parsed.ruleSetVersion).toBe('0.1.0');
       expect(parsed.summary.warnings).toBeGreaterThanOrEqual(1);
       expect(jsonWarnOk.stdout).not.toContain('CLI_SECRET_SENTINEL');
@@ -607,7 +611,10 @@ describe('InitScope CLI shell', () => {
       expect(fileExport.stderr).toBe('');
       const exportedText = await readFile(outputFile, 'utf8');
       expect(exportedText).not.toContain('CLI_SECRET_SENTINEL');
-      expect(JSON.parse(exportedText)).toMatchObject({ schemaVersion: '1.0' });
+      expect(JSON.parse(exportedText)).toMatchObject({
+        schemaVersion: '1.1',
+        source: { kind: 'local' },
+      });
 
       const overwriteAttempt = await invokeCli(
         ['scan', repoDir, '--format', 'json', '--output', 'out/report.json'],
@@ -951,6 +958,126 @@ describe('InitScope CLI shell', () => {
         'Error [INTERNAL_ERROR]: An unexpected internal error occurred.',
       );
       expect(result.stderr).not.toContain('SECRET_INTERNAL_STACK_DETAIL');
+    });
+
+    it('maps ScanCancelledError to exit code 130 with a clean message', async () => {
+      const { ScanCancelledError } = await import('../../src/core/scanner/types.js');
+      const handlers: CliHandlers = {
+        scan: async () => {
+          throw new ScanCancelledError('cancelled');
+        },
+        listProfiles: async () => EXIT_CODES.SUCCESS,
+        listHistory: async () => EXIT_CODES.SUCCESS,
+        initConfig: async () => EXIT_CODES.SUCCESS,
+      };
+
+      const result = await invokeCli(['scan', '--repo', 'octocat/demo'], { handlers });
+      expect(result.exitCode).toBe(EXIT_CODES.INTERRUPTED);
+      expect(result.stderr.trim()).toBe('Operation interrupted.');
+    });
+
+    it('supports --repo and --ref for public GitHub scans, rejects ambiguous combinations, preserves JSON stdout, and cleans up temp files', async () => {
+      const sha = '22334455667788990011aabbccddeeff22334455';
+      const workspaceBase = path.join(tempRoot, 'gh-cli-ws');
+      await mkdir(workspaceBase, { recursive: true });
+
+      const tar = buildTarGzBuffer([
+        { name: 'octocat-cli-demo-2233445/', typeFlag: '5' },
+        {
+          name: 'octocat-cli-demo-2233445/package.json',
+          typeFlag: '0',
+          content: JSON.stringify({ name: 'cli-demo', engines: { node: '^24.0.0' } }),
+        },
+        {
+          name: 'octocat-cli-demo-2233445/README.md',
+          typeFlag: '0',
+          content: '```bash\nnpm run nonexistent\n```\n',
+        },
+      ]);
+
+      const fetchImpl: GitHubFetchLike = async (url) => {
+        if (url === 'https://api.github.com/repos/octocat/cli-demo') {
+          return new Response(
+            JSON.stringify({
+              full_name: 'octocat/cli-demo',
+              default_branch: 'main',
+              private: false,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url === 'https://api.github.com/repos/octocat/cli-demo/commits/main') {
+          return new Response(JSON.stringify({ sha }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === `https://api.github.com/repos/octocat/cli-demo/tarball/${sha}`) {
+          return new Response(new Uint8Array(tar), { status: 200 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      };
+
+      // Rejects combining [path] and --repo
+      const both = await invokeCli(['scan', tempRoot, '--repo', 'octocat/cli-demo']);
+      expect(both.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(both.stderr).toContain('INVALID_ARGUMENT');
+
+      // Rejects --ref without --repo
+      const refOnly = await invokeCli(['scan', tempRoot, '--ref', 'main']);
+      expect(refOnly.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(refOnly.stderr).toContain('INVALID_ARGUMENT');
+
+      // Rejects unsupported host
+      const badHost = await invokeCli(['scan', '--repo', 'https://gitlab.com/octocat/cli-demo']);
+      expect(badHost.exitCode).toBe(EXIT_CODES.ERROR);
+      expect(badHost.stderr).toContain('INVALID_REPOSITORY');
+
+      // Valid --repo JSON scan (exit 0 under default threshold, exit 1 under --fail-on warning)
+      const jsonRun = await invokeCli(
+        ['scan', '--repo', 'https://github.com/octocat/cli-demo.git', '--format', 'json'],
+        {
+          historyDir: historyRoot,
+          githubAcquisition: { fetch: fetchImpl, tempBaseDir: workspaceBase },
+        },
+      );
+      expect(jsonRun.exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(jsonRun.stderr).toBe('');
+      expect(jsonRun.stdout).not.toContain(workspaceBase);
+      const parsed = JSON.parse(jsonRun.stdout) as {
+        schemaVersion: string;
+        source: { kind: string; repository: string; requestedRef: string; resolvedCommit: string };
+      };
+      expect(parsed.schemaVersion).toBe('1.1');
+      expect(parsed.source).toEqual({
+        kind: 'github',
+        repository: 'octocat/cli-demo',
+        repositoryUrl: 'https://github.com/octocat/cli-demo',
+        requestedRef: 'main',
+        resolvedCommit: sha,
+      });
+      expect(await readdir(workspaceBase)).toEqual([]);
+
+      const warnRun = await invokeCli(
+        [
+          'scan',
+          '--repo',
+          'octocat/cli-demo',
+          '--ref',
+          'main',
+          '--fail-on',
+          'warning',
+          '--no-history',
+        ],
+        {
+          historyDir: historyRoot,
+          githubAcquisition: { fetch: fetchImpl, tempBaseDir: workspaceBase },
+        },
+      );
+      expect(warnRun.exitCode).toBe(EXIT_CODES.THRESHOLD_EXCEEDED);
+      expect(warnRun.stdout).toContain('Source:');
+      expect(warnRun.stdout).toContain('octocat/cli-demo');
+      expect(await readdir(workspaceBase)).toEqual([]);
     });
   });
 

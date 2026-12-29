@@ -8,7 +8,7 @@ import type {
   DocumentationEvaluationOptions,
   DocumentationEvaluationResult,
 } from '../documentation/index.js';
-import type { ScanReport } from '../domain/index.js';
+import type { ScanReport, ScanReportProject, ScanReportSource } from '../domain/index.js';
 import type {
   EnvironmentEvaluationOptions,
   EnvironmentEvaluationResult,
@@ -71,6 +71,10 @@ export interface RunRepositoryScanOptions {
   readonly fs?: DiscoveryFsAdapter;
   readonly caseInsensitive?: boolean;
   readonly evaluators?: ScannerEvaluatorOverrides;
+  /** Optional source provenance metadata recorded in canonical report schema 1.1. */
+  readonly source?: ScanReportSource;
+  /** Optional explicit project metadata (prevents exposing temp extraction dir names for remote scans). */
+  readonly projectOverride?: ScanReportProject;
   /** Optional observer for real pipeline stage transitions (independent of terminal UI). */
   readonly onProgress?: ScanProgressCallback;
   /** Optional cancellation signal checked cooperatively across scan stages. */

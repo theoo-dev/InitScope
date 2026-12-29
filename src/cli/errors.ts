@@ -1,3 +1,6 @@
+import { ScanCancelledError } from '../core/scanner/types.js';
+import type { SourceAcquisitionErrorCode } from '../sources/errors.js';
+
 export const EXIT_CODES = {
   SUCCESS: 0,
   THRESHOLD_EXCEEDED: 1,
@@ -21,6 +24,7 @@ export type CliErrorCode =
   | 'REPORT_VALIDATION_ERROR'
   | 'HISTORY_READ_FAILED'
   | 'INTERACTIVE_NOT_AVAILABLE'
+  | SourceAcquisitionErrorCode
   | 'NOT_IMPLEMENTED'
   | 'INTERNAL_ERROR';
 
@@ -47,6 +51,9 @@ export class CliError extends Error {
 }
 
 export function formatCliError(error: unknown): string {
+  if (error instanceof ScanCancelledError) {
+    return 'Operation interrupted.';
+  }
   if (error instanceof CliError) {
     const headline = `Error [${error.code}]: ${error.message}`;
     return error.hint !== undefined ? `${headline}\nHint: ${error.hint}` : headline;
@@ -56,6 +63,9 @@ export function formatCliError(error: unknown): string {
 }
 
 export function mapErrorToExitCode(error: unknown): ExitCode {
+  if (error instanceof ScanCancelledError) {
+    return EXIT_CODES.INTERRUPTED;
+  }
   if (error instanceof CliError) {
     return error.exitCode;
   }

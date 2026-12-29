@@ -1,5 +1,6 @@
 import {
   ANSI,
+  formatHistoryProjectLabel,
   formatWrappedField,
   normalizeWidth,
   wrapSegment,
@@ -32,7 +33,7 @@ export function renderHistoryList(
     lines.push(divider);
     lines.push(
       ...wrapSegment(
-        'No local scan history found. Run "initscope scan [path]" to record a scan.',
+        'No local scan history found. Run "initscope scan [path]" or "initscope scan --repo <owner/repo>" to record a scan.',
         width,
       ),
     );
@@ -77,7 +78,7 @@ export function renderHistoryList(
     for (const entry of result.entries) {
       const shortId = formatShortHistoryId(entry.id).slice(0, idWidth);
       const timestamp = entry.report.timestamp;
-      const projectLines = wrapSegment(entry.report.project.name, projectWidth);
+      const projectLines = wrapSegment(formatHistoryProjectLabel(entry.report), projectWidth);
       const profileLines = wrapSegment(entry.report.profiles.join(', '), profilesWidth);
       const rowCount = Math.max(projectLines.length, profileLines.length);
       const errCount = String(entry.report.summary.errors);
@@ -117,8 +118,12 @@ export function renderHistoryList(
       }
 
       lines.push(
-        ...formatWrappedField('Project', entry.report.project.name, '  ', width, (t) =>
-          style(ANSI.dim, t),
+        ...formatWrappedField(
+          'Project',
+          formatHistoryProjectLabel(entry.report),
+          '  ',
+          width,
+          (t) => style(ANSI.dim, t),
         ),
       );
       lines.push(

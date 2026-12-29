@@ -39,7 +39,7 @@ describe('serializeScanReport', () => {
     expect(json.endsWith('\n')).toBe(true);
     expect(json).toBe(
       `{
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": {
     "name": "InitScope",
     "version": "0.0.0"
@@ -48,6 +48,9 @@ describe('serializeScanReport', () => {
     "name": "acme-web-portal",
     "commit": "a1b2c3d",
     "branch": "main"
+  },
+  "source": {
+    "kind": "local"
   },
   "profiles": [
     "node",
@@ -119,6 +122,21 @@ describe('serializeScanReport', () => {
     expect(parsed.findings).toHaveLength(3);
     expect(parsed.summary.total).toBe(3);
     expect(parsed.summary.errors).toBe(3);
+  });
+
+  it('preserves schemaVersion 1.0 without adding source when re-serializing a legacy report', () => {
+    const legacy = createScanReport({
+      schemaVersion: '1.0',
+      tool: { name: 'InitScope', version: '0.0.0' },
+      project: { name: 'acme-web-portal' },
+      profiles: ['node'],
+      timestamp: '2026-12-26T16:00:00.000Z',
+      ruleSetVersion: '0.1.0',
+      findings: [],
+    });
+    const parsed = JSON.parse(serializeScanReport(legacy)) as Record<string, unknown>;
+    expect(parsed['schemaVersion']).toBe('1.0');
+    expect('source' in parsed).toBe(false);
   });
 
   it('throws ReportValidationError when attempting to serialize an invalid report', () => {

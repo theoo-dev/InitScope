@@ -25,13 +25,26 @@ import {
   type RunRepositoryScanResult,
   type ScanProgressCallback,
 } from '../core/scanner/index.js';
+import {
+  SourceAcquisitionError,
+  acquireGitHubScanSource,
+  type AcquisitionProgressCallback,
+  type GitHubAcquisitionOptions,
+  type ResolvedScanSource,
+} from '../sources/index.js';
 import { CliError, EXIT_CODES, type ExitCode } from './errors.js';
 import type { InteractiveAppContext } from './interactive/types.js';
 import type { ValidatedHistoryOptions, ValidatedScanOptions } from './options.js';
 import { readPackageVersion } from './version.js';
 
+export interface GitHubScanTarget {
+  readonly repository: string;
+  readonly ref?: string;
+}
+
 export interface ScanRequest {
-  readonly targetPath: string;
+  readonly targetPath?: string;
+  readonly github?: GitHubScanTarget;
   readonly options: ValidatedScanOptions;
 }
 
@@ -45,6 +58,9 @@ export interface ScanApplicationContext {
   readonly historyDir?: string;
   readonly historyFs?: HistoryFsAdapter;
   readonly historyIdFactory?: () => string;
+  readonly githubAcquisition?: GitHubAcquisitionOptions;
+  readonly onAcquisitionProgress?: AcquisitionProgressCallback;
+  readonly onCleanupWarning?: (warning: string) => void;
   readonly onProgress?: ScanProgressCallback;
   readonly signal?: AbortSignal;
 }
@@ -52,6 +68,7 @@ export interface ScanApplicationContext {
 export interface ScanApplicationResult {
   readonly scanResult: RunRepositoryScanResult;
   readonly historyWarning?: string;
+  readonly cleanupWarning?: string;
 }
 
 export interface ScanHandlerContext extends ScanApplicationContext {
@@ -113,70 +130,137 @@ export async function executeScanApplication(
   const version = context?.version ?? readPackageVersion();
   const cwd = context?.cwd ?? process.cwd();
 
-  let scanResult: RunRepositoryScanResult;
-  try {
-    scanResult = await runRepositoryScan({
-      targetPath: request.targetPath,
-      cwd,
-      configPath: request.options.configPath,
-      noConfig: request.options.noConfig,
-      cliOverrides: context?.cliOverrides,
-      toolVersion: version,
-      now: context?.now,
-      fs: context?.fs,
-      onProgress: context?.onProgress,
-      signal: context?.signal,
-    });
-  } catch (error) {
-    if (error instanceof ScanCancelledError) {
-      throw error;
-    }
-    if (error instanceof ConfigError) {
-      throw new CliError('INVALID_CONFIG', error.message, {
-        hint: error.hint,
-        cause: error,
-      });
-    }
-    if (error instanceof DiscoveryError) {
-      const code = error.code === 'INACCESSIBLE_ROOT' ? 'INACCESSIBLE_PATH' : 'INVALID_PATH';
-      throw new CliError(code, error.message, {
-        hint: 'Check the target directory path and read permissions.',
-        cause: error,
-      });
-    }
-    if (error instanceof ReportValidationError) {
-      throw new CliError('REPORT_VALIDATION_ERROR', error.message, {
-        cause: error,
-      });
-    }
-    throw error;
+  if (request.github !== undefined && request.targetPath !== undefined) {
+    throw new CliError(
+      'INVALID_ARGUMENT',
+      'A local target path and a GitHub repository cannot be supplied together.',
+    );
   }
 
-  // Record completed canonical reports before optional `--output` export so
-  // an export failure does not prevent persisting a completed scan.
-  // History write failures never corrupt JSON stdout or alter exit codes 0/1.
-  let historyWarning: string | undefined;
-  if (!request.options.noHistory) {
+  let acquiredSource: ResolvedScanSource | undefined;
+  let cleanupWarning: string | undefined;
+
+  const effectiveCleanupWarning =
+    context?.onCleanupWarning ?? context?.githubAcquisition?.onCleanupWarning;
+
+  if (request.github !== undefined) {
     try {
-      const saveResult = await saveHistoryRecord(scanResult.report, {
-        storageDir: context?.historyDir,
-        env: context?.env,
-        fs: context?.historyFs,
-        idFactory: context?.historyIdFactory,
-        targetRepositoryRoot: scanResult.discovery.canonicalRootPath,
+      acquiredSource = await acquireGitHubScanSource(request.github, {
+        ...context?.githubAcquisition,
+        toolVersion: version,
+        env: context?.env ?? context?.githubAcquisition?.env,
+        historyDir: context?.historyDir ?? context?.githubAcquisition?.historyDir,
+        onProgress: context?.onAcquisitionProgress ?? context?.githubAcquisition?.onProgress,
+        onCleanupWarning: effectiveCleanupWarning,
+        signal: context?.signal ?? context?.githubAcquisition?.signal,
       });
-      if (!saveResult.saved) {
-        historyWarning = saveResult.warning;
-      }
     } catch (error) {
-      historyWarning =
-        error instanceof HistoryError ? error.message : 'Unable to save local scan history.';
+      if (error instanceof ScanCancelledError) {
+        throw error;
+      }
+      if (error instanceof SourceAcquisitionError) {
+        throw new CliError(error.code, error.message, {
+          hint: error.hint,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  const effectiveTargetPath = acquiredSource?.localScanRoot ?? request.targetPath;
+  if (effectiveTargetPath === undefined) {
+    throw new CliError('INVALID_ARGUMENT', 'A local target path or GitHub repository is required.');
+  }
+  const effectiveCwd = acquiredSource !== undefined ? acquiredSource.localScanRoot : cwd;
+
+  let scanResult: RunRepositoryScanResult;
+  let historyWarning: string | undefined;
+  let completed = false;
+  try {
+    try {
+      scanResult = await runRepositoryScan({
+        targetPath: effectiveTargetPath,
+        cwd: effectiveCwd,
+        configPath: request.options.configPath,
+        noConfig: request.options.noConfig,
+        cliOverrides: context?.cliOverrides,
+        toolVersion: version,
+        now: context?.now,
+        fs: context?.fs,
+        ...(acquiredSource !== undefined
+          ? {
+              source: acquiredSource.provenance,
+              ...(acquiredSource.projectMetadata !== undefined
+                ? { projectOverride: acquiredSource.projectMetadata }
+                : {}),
+            }
+          : { source: { kind: 'local' } }),
+        onProgress: context?.onProgress,
+        signal: context?.signal,
+      });
+    } catch (error) {
+      if (error instanceof ScanCancelledError) {
+        throw error;
+      }
+      if (error instanceof ConfigError) {
+        throw new CliError('INVALID_CONFIG', error.message, {
+          hint: error.hint,
+          cause: error,
+        });
+      }
+      if (error instanceof DiscoveryError) {
+        const code = error.code === 'INACCESSIBLE_ROOT' ? 'INACCESSIBLE_PATH' : 'INVALID_PATH';
+        throw new CliError(code, error.message, {
+          hint: 'Check the target directory path and read permissions.',
+          cause: error,
+        });
+      }
+      if (error instanceof ReportValidationError) {
+        throw new CliError('REPORT_VALIDATION_ERROR', error.message, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    // Record completed canonical reports before optional `--output` export so
+    // an export failure does not prevent persisting a completed scan.
+    // History write failures never corrupt JSON stdout or alter exit codes 0/1.
+    if (!request.options.noHistory) {
+      try {
+        const saveResult = await saveHistoryRecord(scanResult.report, {
+          storageDir: context?.historyDir,
+          env: context?.env,
+          fs: context?.historyFs,
+          idFactory: context?.historyIdFactory,
+          targetRepositoryRoot: scanResult.discovery.canonicalRootPath,
+        });
+        if (!saveResult.saved) {
+          historyWarning = saveResult.warning;
+        }
+      } catch (error) {
+        historyWarning =
+          error instanceof HistoryError ? error.message : 'Unable to save local scan history.';
+      }
+    }
+    completed = true;
+  } finally {
+    if (acquiredSource !== undefined) {
+      const cleanupResult = await acquiredSource.cleanup();
+      if (!cleanupResult.cleaned) {
+        cleanupWarning = cleanupResult.warning;
+        if (!completed) {
+          effectiveCleanupWarning?.(cleanupResult.warning);
+        }
+      }
     }
   }
 
   return {
     scanResult,
     ...(historyWarning !== undefined ? { historyWarning } : {}),
+    ...(cleanupWarning !== undefined ? { cleanupWarning } : {}),
   };
 }
 
@@ -251,9 +335,22 @@ export const defaultCliHandlers: CliHandlers = {
     const stderr = context?.stderr ?? ((chunk: string) => process.stderr.write(chunk));
     const cwd = context?.cwd ?? process.cwd();
 
-    const { scanResult, historyWarning } = await executeScanApplication(request, context);
+    const emitCleanupWarning =
+      context?.onCleanupWarning ??
+      context?.githubAcquisition?.onCleanupWarning ??
+      ((warning: string) => {
+        stderr(`Warning: ${warning}\n`);
+      });
+
+    const { scanResult, historyWarning, cleanupWarning } = await executeScanApplication(request, {
+      ...context,
+      onCleanupWarning: emitCleanupWarning,
+    });
     if (historyWarning !== undefined) {
       stderr(`Warning: ${historyWarning}\n`);
+    }
+    if (cleanupWarning !== undefined) {
+      emitCleanupWarning(cleanupWarning);
     }
 
     if (request.options.format === 'json') {

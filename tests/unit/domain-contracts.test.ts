@@ -200,7 +200,7 @@ describe('core domain constants and type contracts', () => {
     expect(context.repository.name).toBe('acme-web-portal');
     expect(profile.id).toBe('node');
     expect(rule.id).toBe('ENV001');
-    expect(REPORT_SCHEMA_VERSION).toBe('1.0');
+    expect(REPORT_SCHEMA_VERSION).toBe('1.1');
   });
 
   it('keeps status and severity independent (e.g. pass with severity error)', () => {
@@ -503,7 +503,8 @@ describe('deterministic ordering and duplicate handling', () => {
       findings: [warning, duplicate, duplicate],
     });
 
-    expect(report.schemaVersion).toBe('1.0');
+    expect(report.schemaVersion).toBe('1.1');
+    expect(report.source).toEqual({ kind: 'local' });
     expect(report.profiles).toEqual(['node', 'full-stack']);
     expect(report.findings).toEqual([duplicate, warning]);
     expect(report.summary).toEqual({

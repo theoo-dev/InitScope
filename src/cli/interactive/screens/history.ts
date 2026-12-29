@@ -1,5 +1,8 @@
 import { DEFAULT_HISTORY_LIMIT, type HistoryFsAdapter } from '../../../core/history/index.js';
-import type { ReportOutputFsAdapter } from '../../../core/reports/index.js';
+import {
+  formatHistoryProjectLabel,
+  type ReportOutputFsAdapter,
+} from '../../../core/reports/index.js';
 import { CliError } from '../../errors.js';
 import { loadHistoryApplication } from '../../handlers.js';
 import { promptMenuChoice, promptPause } from '../prompts.js';
@@ -71,7 +74,7 @@ export async function showHistoryScreen(
           terminal,
           'info',
           'No local scan history records found yet.',
-          'Run a local project scan to save your first report.',
+          'Run a local project or GitHub repository scan to save your first report.',
         ),
       );
       terminal.write('\n');
@@ -95,7 +98,7 @@ export async function showHistoryScreen(
       }
       const { report } = entry;
       const s = report.summary;
-      const label = `${report.project.name} (${report.timestamp})`;
+      const label = `${formatHistoryProjectLabel(report)} (${report.timestamp})`;
       const desc = `Profiles: ${report.profiles.join(', ')} | E:${s.errors} W:${s.warnings} I:${s.info} NC:${s.notChecked} P:${s.passed} NA:${s.notApplicable}`;
       terminal.write(renderMenuItem(terminal, i + 1, label, desc));
     }

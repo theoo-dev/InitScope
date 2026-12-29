@@ -197,19 +197,34 @@ export async function runRepositoryScan(
       ? [...configurationResult.findings]
       : [...(environmentResult?.findings ?? []), ...(documentationResult?.findings ?? [])];
 
-  const gitMeta = await readReadOnlyGitMetadata(discovery.canonicalRootPath, fs);
-  const projectName = deriveSafeProjectName(discovery.canonicalRootPath);
+  let project;
+  if (options.projectOverride !== undefined) {
+    project = {
+      name: options.projectOverride.name,
+      ...(options.projectOverride.commit !== undefined
+        ? { commit: options.projectOverride.commit }
+        : {}),
+      ...(options.projectOverride.branch !== undefined
+        ? { branch: options.projectOverride.branch }
+        : {}),
+    };
+  } else {
+    const gitMeta = await readReadOnlyGitMetadata(discovery.canonicalRootPath, fs);
+    const projectName = deriveSafeProjectName(discovery.canonicalRootPath);
+    project = {
+      name: projectName,
+      ...(gitMeta.commit !== undefined ? { commit: gitMeta.commit } : {}),
+      ...(gitMeta.branch !== undefined ? { branch: gitMeta.branch } : {}),
+    };
+  }
 
   const report = createScanReport({
     tool: {
       name: 'InitScope',
       version: options.toolVersion,
     },
-    project: {
-      name: projectName,
-      ...(gitMeta.commit !== undefined ? { commit: gitMeta.commit } : {}),
-      ...(gitMeta.branch !== undefined ? { branch: gitMeta.branch } : {}),
-    },
+    project,
+    source: options.source ?? { kind: 'local' },
     profiles: profileSelection.selectedProfiles,
     timestamp,
     ruleSetVersion,

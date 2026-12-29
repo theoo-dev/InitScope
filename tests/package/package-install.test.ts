@@ -343,7 +343,7 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
       schemaVersion: string;
       summary: { errors: number; warnings: number };
     };
-    expect(validReport.schemaVersion).toBe('1.0');
+    expect(validReport.schemaVersion).toBe('1.1');
     expect(validReport.summary.errors).toBe(0);
     expect(validReport.summary.warnings).toBe(0);
 
@@ -380,7 +380,8 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
     expect(unicodeRes.exitCode, unicodeRes.stderr).toBe(0);
     expect(unicodeRes.stdout).toBe('');
     expect(JSON.parse(await readFile(unicodeOutput, 'utf8'))).toMatchObject({
-      schemaVersion: '1.0',
+      schemaVersion: '1.1',
+      source: { kind: 'local' },
     });
 
     // History command displays recorded scans without leaking absolute paths or touching repos
@@ -449,7 +450,7 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
         env: offlineEnv,
       });
       expect(cmdScan.exitCode, cmdScan.stderr).toBe(0);
-      expect(JSON.parse(cmdScan.stdout)).toMatchObject({ schemaVersion: '1.0' });
+      expect(JSON.parse(cmdScan.stdout)).toMatchObject({ schemaVersion: '1.1' });
 
       const psVersion = await runPowerShellShim(psShim, ['--version'], {
         cwd: unrelatedCwd,
@@ -467,7 +468,7 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
         },
       );
       expect(psScan.exitCode, psScan.stderr).toBe(0);
-      expect(JSON.parse(psScan.stdout)).toMatchObject({ schemaVersion: '1.0' });
+      expect(JSON.parse(psScan.stdout)).toMatchObject({ schemaVersion: '1.1' });
     }
   });
 
@@ -514,7 +515,7 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
         { cwd: unrelatedCwd, env: offlineEnv },
       );
       expect(psScan.exitCode, psScan.stderr).toBe(0);
-      expect(JSON.parse(psScan.stdout)).toMatchObject({ schemaVersion: '1.0' });
+      expect(JSON.parse(psScan.stdout)).toMatchObject({ schemaVersion: '1.1' });
     } else {
       const globalBin = path.join(globalPrefixDir, 'bin', 'initscope');
       expect(existsSync(globalBin)).toBe(true);
@@ -580,7 +581,8 @@ describe('clean tarball packaging, install modes, and Windows shims', () => {
     });
     expect(scanRes.exitCode, scanRes.stderr).toBe(0);
     expect(JSON.parse(scanRes.stdout)).toMatchObject({
-      schemaVersion: '1.0',
+      schemaVersion: '1.1',
+      source: { kind: 'local' },
       tool: { name: 'InitScope', version: packageJson.version },
     });
   });

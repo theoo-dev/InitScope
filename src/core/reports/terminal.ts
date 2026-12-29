@@ -1,5 +1,11 @@
 import type { Finding, FindingStatus, ScanReport } from '../domain/index.js';
-import { ANSI, formatWrappedField, normalizeWidth, wrapSegment } from './terminal-format.js';
+import {
+  ANSI,
+  formatReportSourceSummary,
+  formatWrappedField,
+  normalizeWidth,
+  wrapSegment,
+} from './terminal-format.js';
 
 export interface RenderTerminalReportOptions {
   /** Enable ANSI color codes (caller should derive via `shouldUseTerminalColor`). */
@@ -110,6 +116,18 @@ export function renderTerminalReport(
       style(ANSI.bold, t),
     ),
   );
+  lines.push(
+    ...formatWrappedField('Source', formatReportSourceSummary(report.source), '', width, (t) =>
+      style(ANSI.bold, t),
+    ),
+  );
+  if (report.source?.kind === 'github') {
+    lines.push(
+      ...formatWrappedField('Repository', report.source.repositoryUrl, '', width, (t) =>
+        style(ANSI.bold, t),
+      ),
+    );
+  }
   lines.push(
     ...formatWrappedField('Profiles', report.profiles.join(', '), '', width, (t) =>
       style(ANSI.bold, t),

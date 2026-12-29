@@ -29,6 +29,6 @@ describe('compiled report contract', () => {
       },
     );
 
-    expect(stdout.trim()).toBe('1.0 6');
+    expect(stdout.trim()).toBe('1.1 6');
   });
 });
