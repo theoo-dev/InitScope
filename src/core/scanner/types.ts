@@ -34,6 +34,31 @@ export interface ScannerEvaluatorOverrides {
   ) => Promise<ConfigurationCrossValidationResult>;
 }
 
+export type ScanProgressStageId =
+  'discover' | 'fingerprint' | 'parse' | 'environment' | 'cross_validation' | 'report';
+
+export type ScanProgressStatus = 'started' | 'completed' | 'skipped';
+
+export interface ScanProgressEvent {
+  readonly stage: ScanProgressStageId;
+  readonly step: number;
+  readonly totalSteps: number;
+  readonly label: string;
+  readonly status: ScanProgressStatus;
+}
+
+export type ScanProgressCallback = (event: ScanProgressEvent) => void;
+
+/**
+ * Raised when a repository scan is cancelled cooperatively via `AbortSignal`.
+ */
+export class ScanCancelledError extends Error {
+  constructor(message = 'Repository scan was cancelled.', options?: { readonly cause?: unknown }) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ScanCancelledError';
+  }
+}
+
 export interface RunRepositoryScanOptions {
   readonly targetPath: string;
   readonly cwd?: string;
@@ -46,6 +71,10 @@ export interface RunRepositoryScanOptions {
   readonly fs?: DiscoveryFsAdapter;
   readonly caseInsensitive?: boolean;
   readonly evaluators?: ScannerEvaluatorOverrides;
+  /** Optional observer for real pipeline stage transitions (independent of terminal UI). */
+  readonly onProgress?: ScanProgressCallback;
+  /** Optional cancellation signal checked cooperatively across scan stages. */
+  readonly signal?: AbortSignal;
 }
 
 export interface RunRepositoryScanResult {

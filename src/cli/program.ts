@@ -14,7 +14,12 @@ import {
   mapErrorToExitCode,
   type ExitCode,
 } from './errors.js';
-import { defaultCliHandlers, type CliHandlers } from './handlers.js';
+import {
+  defaultCliHandlers,
+  type CliHandlers,
+  type InteractiveHandlerContext,
+} from './handlers.js';
+import type { InteractiveTerminal } from './interactive/types.js';
 import {
   ALLOWED_FAIL_ON,
   ALLOWED_FORMATS,
@@ -36,6 +41,8 @@ export interface CliRuntimeDeps {
   readonly historyIdFactory?: () => string;
   readonly version?: string;
   readonly isTTY?: boolean;
+  readonly isInputTTY?: boolean;
+  readonly interactiveTerminal?: InteractiveTerminal;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly terminalWidth?: number;
   readonly now?: () => string;
@@ -227,7 +234,8 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
     .description(
       'InitScope — open-source, CLI-first static repository readiness validator (read-only).',
     )
-    .version(version, '-V, --version', 'output the current InitScope version');
+    .version(version, '-V, --version', 'output the current InitScope version')
+    .option('--interactive', 'launch guided Interactive Mode (requires a TTY)');
 
   configureCommandIO(program, stdout);
 
@@ -393,6 +401,44 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
   };
 }
 
+function hasInteractiveTerminal(deps: CliRuntimeDeps): boolean {
+  if (deps.interactiveTerminal !== undefined) {
+    return true;
+  }
+  const hasInputTTY = deps.isInputTTY ?? Boolean(process.stdin.isTTY);
+  const hasOutputTTY = deps.isTTY ?? Boolean(process.stdout.isTTY);
+  return hasInputTTY && hasOutputTTY;
+}
+
+function isTopLevelInteractiveHelpOrVersion(argv: readonly string[]): boolean {
+  let sawHelpOrVersion = false;
+  for (const token of argv) {
+    if (token === '--') {
+      break;
+    }
+    if (token === '--help' || token === '-h' || token === '--version' || token === '-V') {
+      sawHelpOrVersion = true;
+      continue;
+    }
+    if (token !== '--interactive') {
+      return false;
+    }
+  }
+  return sawHelpOrVersion;
+}
+
+function containsInteractiveFlagBeforeTerminator(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === '--') {
+      break;
+    }
+    if (token === '--interactive') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function runCli(
   argv: readonly string[],
   deps: CliRuntimeDeps = {},
@@ -412,6 +458,8 @@ export async function runCli(
       historyIdFactory: deps.historyIdFactory,
       version: deps.version,
       isTTY: deps.isTTY,
+      isInputTTY: deps.isInputTTY,
+      interactiveTerminal: deps.interactiveTerminal,
       env: deps.env,
       terminalWidth: deps.terminalWidth,
       now: deps.now,
@@ -419,9 +467,67 @@ export async function runCli(
       stderr,
     });
 
+    const interactiveContext: InteractiveHandlerContext = {
+      cwd: deps.cwd,
+      version: deps.version,
+      env: deps.env,
+      isTTY: deps.isTTY,
+      terminalWidth: deps.terminalWidth,
+      now: deps.now,
+      fsAccess: deps.fsAccess,
+      fs: deps.fs,
+      reportOutputFs: deps.reportOutputFs,
+      historyDir: deps.historyDir,
+      historyFs: deps.historyFs,
+      historyIdFactory: deps.historyIdFactory,
+      terminal: deps.interactiveTerminal,
+      stdout,
+      stderr,
+    };
+
+    const launchInteractive = async (): Promise<ExitCode> => {
+      const handler = deps.handlers?.interactive ?? defaultCliHandlers.interactive;
+      if (handler === undefined) {
+        throw new CliError('INTERACTIVE_NOT_AVAILABLE', 'Interactive Mode is not available.');
+      }
+      return handler(interactiveContext);
+    };
+
     if (argv.length === 0) {
+      if (hasInteractiveTerminal(deps)) {
+        return await launchInteractive();
+      }
       program.outputHelp();
+      stdout(
+        '\nInteractive Mode requires an interactive terminal (TTY). Run an explicit command such as "initscope scan ." or "initscope --help".\n',
+      );
       return EXIT_CODES.SUCCESS;
+    }
+
+    if (argv.length === 1 && argv[0] === '--interactive') {
+      if (!hasInteractiveTerminal(deps)) {
+        throw new CliError(
+          'INTERACTIVE_NOT_AVAILABLE',
+          'Interactive Mode requires an interactive terminal (TTY).',
+          {
+            hint: 'Run InitScope in an interactive terminal or invoke an explicit command such as "initscope scan .".',
+          },
+        );
+      }
+      return await launchInteractive();
+    }
+
+    if (
+      containsInteractiveFlagBeforeTerminator(argv) &&
+      !isTopLevelInteractiveHelpOrVersion(argv)
+    ) {
+      throw new CliError(
+        'INVALID_ARGUMENT',
+        'Option "--interactive" cannot be combined with commands or other options.',
+        {
+          hint: 'Run "initscope --interactive" alone or run an explicit command such as "initscope scan .".',
+        },
+      );
     }
 
     validateOptionValueTokens(argv, 'scan', SCAN_VALUE_OPTIONS, RECOGNIZED_SCAN_OPTIONS);

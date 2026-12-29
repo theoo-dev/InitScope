@@ -37,6 +37,10 @@ function compareOrdinal(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  signal?.throwIfAborted();
+}
+
 function describeUnsupportedEntryType(entry: DiscoveryDirentLike): string {
   if (entry.isFIFO?.()) {
     return 'named pipe (FIFO)';
@@ -115,6 +119,7 @@ export async function discoverRepository(
       : undefined;
 
   const startTime = clock();
+  throwIfAborted(options.signal);
   const canonicalRootPath = await resolveRepositoryRoot(targetPath, {
     cwd: options.cwd,
     fs,
@@ -221,6 +226,7 @@ export async function discoverRepository(
     depth: number,
     parentLayers: readonly GitignoreLayer[],
   ): Promise<void> => {
+    throwIfAborted(options.signal);
     if (stopTraversal || checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
       return;
     }
@@ -239,6 +245,7 @@ export async function discoverRepository(
       return;
     }
 
+    throwIfAborted(options.signal);
     if (checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
       return;
     }
@@ -292,6 +299,7 @@ export async function discoverRepository(
     }
 
     for (const entry of entries) {
+      throwIfAborted(options.signal);
       if (stopTraversal || checkDurationBudget(dirRelPosix.length > 0 ? dirRelPosix : undefined)) {
         return;
       }
@@ -520,6 +528,7 @@ export async function discoverRepository(
   if (!checkDurationBudget()) {
     await walkDirectory(canonicalRootPath, '', 0, []);
   }
+  throwIfAborted(options.signal);
 
   files.sort((a, b) => compareOrdinal(a.path, b.path));
   const truncatedReasons = [...truncatedReasonSet].sort(compareOrdinal);
