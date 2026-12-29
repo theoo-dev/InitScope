@@ -18,11 +18,39 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 11 — Local Scan History:** `COMPLETE / MERGED`
 - **Phase 12 — Windows Integration Hardening and npm Alpha:** `COMPLETE / MERGED`
 - **Phase 13 — Interactive CLI and Unified Command Experience:** `COMPLETE / MERGED`
-- **Phase 14 — Public GitHub Repository Acquisition and Report Provenance:** `IN PROGRESS`
+- **Phase 14 — Public GitHub Repository Acquisition and Report Provenance:** `COMPLETE / MERGED`
+- **Phase 15 — Portable Windows Application and PowerShell Bootstrapper:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract (`1.1` with backward-compatible `1.0` validation), bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`), and public GitHub repository acquisition with report provenance (`--repo`, `--ref`, `src/sources/`) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). The portable Windows executable and PowerShell bootstrapper (Phase 15), alpha release integrity/signing (Phase 16), private GitHub repositories, non-GitHub hosts, history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract (`1.1` with backward-compatible `1.0` validation), bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`), public GitHub repository acquisition with report provenance (`--repo`, `--ref`, `src/sources/`), and the portable Windows distribution pipeline (Option B self-contained Node.js runtime ZIP + `launcher/launcher.ps1` PowerShell bootstrapper) are implemented. Public npm publication and public GitHub Releases have **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`, no production signing key pinned yet). Official release signing, pinned production public key, and GitHub Artifact Attestations (Phase 16), private GitHub repositories, non-GitHub hosts, history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Portable Windows Application and PowerShell Bootstrapper (Phase 15)
+
+InitScope now builds a self-contained portable Windows x64 distribution that runs **without requiring end users to separately install Node.js, npm, Git, or hold administrator privileges**.
+
+- **Selected packaging strategy (Option B):** Following head-to-head prototype evaluation against Node.js Single Executable Application (Option A), InitScope selects **Option B — self-contained portable Node.js runtime (`initscope-win-x64.zip`)** containing the unmodified official `runtime/node.exe` (preserving its valid OpenJS Foundation Authenticode signature), bundled `app/initscope.cjs`, minimal `app/package.json`, `app/schemas/*.json`, `initscope.cmd`, and `LICENSE`. See [packaging/ADR-001-windows-portable-packaging.md](packaging/ADR-001-windows-portable-packaging.md) for full benchmark measurements, SHA-256 reproducibility results, and trade-offs.
+- **Zero duplicated logic:** `src/runtime/assets.ts` provides a unified asset-loading and install-root abstraction used across standard npm/Node execution, Node.js SEA prototypes, and the portable runtime bundle.
+- **PowerShell bootstrapper (`launcher/launcher.ps1`):**
+  - Resolves approved non-draft alpha prereleases from the GitHub Releases collection (never `/releases/latest`).
+  - Verifies a detached RSA-SHA256 signature on `release-manifest.json` before trusting artifact metadata, validates the artifact size and SHA-256 hash against the authenticated manifest, verifies extracted payload integrity on cached/offline launches, and **fails closed** on any missing key, invalid signature, tampered manifest/payload, untrusted redirect, size mismatch, or wrong hash.
+  - Caches versioned releases under `%LOCALAPPDATA%\InitScope\releases\<version>` with per-version locking, unique staging directories, atomic NTFS directory move installation, staging cleanup, update checks, and verified offline fallback.
+  - Presents `[1] Interactive Mode`, `[2] Raw CLI Mode` (registers temporary `global:initscope` and `global:initscope-unload` functions and returns immediately to the real PowerShell prompt with conflict detection and zero `PATH`/`$PROFILE`/execution-policy edits), and `[3] Exit`.
+  - **Ctrl+C behavior:** Interactive Mode cancels the active prompt/scan and exits cleanly back to PowerShell. Raw CLI Mode interrupts only the running InitScope command and leaves the idle PowerShell session open. Closing PowerShell removes the session-scoped functions automatically.
+  - See [launcher/README.md](launcher/README.md) for full launcher details and mode semantics.
+- **Planned one-line launch format (Phase 16 release):**
+
+  ```powershell
+  irm https://<official-initscope-release-source>/launcher.ps1 | iex
+  ```
+
+  No official release URL or production signing key is published in Phase 15 (`$ProductionManifestPublicKey = $null` fails closed until Phase 16 pins the official key).
+
+- **Trust boundary & manual alternative:** `irm <official-launcher-url> | iex` executes the PowerShell script **before** it can verify itself. The signed release manifest authenticates the downloaded portable application artifact — it does **not** authenticate the already-executed bootstrapper script. Users who prefer to review first may manually download `launcher.ps1` from the official HTTPS repository source, inspect its contents, and run it locally in accordance with their organization's existing PowerShell policy. Never disable or bypass enterprise execution policies.
+- **Tested Windows & PowerShell versions:**
+  - Microsoft Windows 11 Home Single Language (`10.0.26300` Build `26300`, `win32/x64`), **Windows PowerShell `5.1.26100.10248`** and **PowerShell `7.7.1`**.
+  - **Clean-environment evidence & limitation:** `tests/packaging/clean-env.test.ts` executes the portable artifact with `PATH` stripped to `%SystemRoot%\System32;%SystemRoot%` only and asserts both `where.exe node` and `where.exe npm` fail while InitScope runs end-to-end (including `initscope.cmd` from a spaced Unicode path). Because this runs on a host/CI runner rather than a virgin OS VM with no Node.js binary anywhere on disk, full clean-VM alpha acceptance remains part of Phase 16.
+  - **Headless CI test limitations:** Automated tests verify non-TTY `--interactive` safety, `iex` scope isolation, full cached payload SHA-256 verification, and parent PowerShell survival after child process termination; live interactive ConPTY prompts, live `CTRL_C_EVENT` console interrupts, and live public GitHub scans over the internet are exercised manually and remain part of Phase 16 acceptance.
 
 ## Public GitHub Repository Scanning & Report Provenance (Phase 14)
 
@@ -524,8 +552,9 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- **Public GitHub repository scanning is not yet implemented** (planned for Phase 14); the Interactive menu entry clearly reports this status.
-- **Portable Windows executable and PowerShell bootstrapper are not yet implemented** (planned for Phase 15), and **signed alpha release integrity/attestations** are planned for Phase 16.
+- **Signed alpha release integrity, pinned production signing key, GitHub Releases publishing, and GitHub Artifact Attestations are deferred to Phase 16**; `launcher/launcher.ps1` intentionally ships without an embedded production public key and fails closed until Phase 16.
+- **Clean-machine verification limitation (Phase 15):** Automated clean-environment testing isolates `PATH` to Windows system directories (`where.exe node` and `where.exe npm` fail), but runs on a host/CI runner rather than a virgin Windows VM.
+- **Private GitHub repositories and non-GitHub hosts** are not supported (public `github.com` only).
 - Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
 - **Windows shim/encoding note:** `initscope.cmd` and `initscope.ps1` shims work on Windows; when passing non-ASCII repository paths through legacy `cmd.exe`, ensure a UTF-8 codepage (`chcp 65001`) or invoke via PowerShell or `node <path>\dist\cli\bin.js`.
 - **External real-world repository validation:** Automated verification runs against in-repository fixture repositories; scanning external third-party repositories remains pending explicit owner permission.
@@ -538,19 +567,22 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Available Development Commands
 
-| Command                | Description                                                                   |
-| ---------------------- | ----------------------------------------------------------------------------- |
-| `npm run build:dev`    | Compile `src/` to `dist/` with source maps and inline sources for development |
-| `npm run build`        | Clean `dist/` and run the production TypeScript build                         |
-| `npm run lint`         | Run ESLint across project source, test, and config files                      |
-| `npm run format:check` | Verify formatting with Prettier                                               |
-| `npm run format`       | Format project files with Prettier                                            |
-| `npm run typecheck`    | Run TypeScript strict type checking (`tsc --noEmit`)                          |
-| `npm run test:unit`    | Run Vitest unit tests (`tests/unit`)                                          |
-| `npm test`             | Run the full Vitest unit, integration, and built-API test suite (offline)     |
-| `npm run test:package` | Pack a tarball and test clean local/global/`npm exec` installs and shims      |
-| `npm pack --dry-run`   | Preview the exact files included in the release-candidate tarball             |
-| `npm run clean`        | Remove the generated `dist/` directory                                        |
+| Command                  | Description                                                                      |
+| ------------------------ | -------------------------------------------------------------------------------- |
+| `npm run build:dev`      | Compile `src/` to `dist/` with source maps and inline sources for development    |
+| `npm run build`          | Clean `dist/` and run the production TypeScript build                            |
+| `npm run lint`           | Run ESLint across project source, test, and config files                         |
+| `npm run format:check`   | Verify formatting with Prettier                                                  |
+| `npm run format`         | Format project files with Prettier                                               |
+| `npm run typecheck`      | Run TypeScript strict type checking (`tsc --noEmit`)                             |
+| `npm run test:unit`      | Run Vitest unit tests (`tests/unit`)                                             |
+| `npm test`               | Run the full Vitest unit, integration, and built-API test suite (offline)        |
+| `npm run test:package`   | Pack a tarball and test clean local/global/`npm exec` installs and shims         |
+| `npm run build:portable` | Build the deterministic portable Windows runtime ZIP (Option B)                  |
+| `npm run test:portable`  | Validate manifest schema, both packaging prototypes, and isolated-PATH execution |
+| `npm run test:launcher`  | Test `launcher/launcher.ps1` across Windows PowerShell 5.1 and PowerShell 7.x    |
+| `npm pack --dry-run`     | Preview the exact files included in the release-candidate tarball                |
+| `npm run clean`          | Remove the generated `dist/` directory                                           |
 
 ## License
 

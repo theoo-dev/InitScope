@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { Ajv2020, type ErrorObject, type ValidateFunction } from 'ajv/dist/2020.js';
 
 import { normalizeExcludePattern } from '../core/discovery/index.js';
+import { readRuntimeTextAsset } from '../runtime/assets.js';
 import {
   DEFAULT_CONFIGURABLE_DISCOVERY_LIMITS,
   DEFAULT_REPOSITORY_CONFIG,
@@ -48,7 +48,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 export function loadConfigSchema(): Record<string, unknown> {
   if (cachedSchema === undefined) {
-    const raw = readFileSync(CONFIG_SCHEMA_URL, 'utf8');
+    const raw = readRuntimeTextAsset('schemas/config.schema.json', CONFIG_SCHEMA_URL);
     cachedSchema = JSON.parse(raw) as Record<string, unknown>;
   }
   return structuredClone(cachedSchema);

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isPathWithinRoot } from '../../core/discovery/index.js';
 import { resolveHistoryDirectory } from '../../core/history/index.js';
+import { resolveRuntimeInstallRoots } from '../../runtime/assets.js';
 import { SourceAcquisitionError } from '../errors.js';
 import type { WorkspaceCleanupResult } from '../types.js';
 
@@ -23,12 +24,10 @@ export interface CreateTemporaryWorkspaceOptions {
   readonly excludeRoots?: readonly string[];
 }
 
-const PACKAGE_INSTALL_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  '..',
-  '..',
-);
+const PACKAGE_INSTALL_ROOT =
+  typeof import.meta.url === 'string' && import.meta.url.startsWith('file:')
+    ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+    : path.resolve(path.dirname(process.execPath));
 
 async function resolveCanonicalIfExists(targetPath: string): Promise<string> {
   const resolved = path.resolve(targetPath);
@@ -49,7 +48,7 @@ async function resolveCanonicalIfExists(targetPath: string): Promise<string> {
 }
 
 function resolveForbiddenRoots(options: CreateTemporaryWorkspaceOptions): string[] {
-  const roots: string[] = [PACKAGE_INSTALL_ROOT];
+  const roots: string[] = resolveRuntimeInstallRoots(PACKAGE_INSTALL_ROOT);
 
   if (options.historyDir !== undefined && options.historyDir.trim().length > 0) {
     roots.push(path.resolve(options.historyDir));
