@@ -2,6 +2,7 @@ export const EXIT_CODES = {
   SUCCESS: 0,
   THRESHOLD_EXCEEDED: 1,
   ERROR: 2,
+  INTERRUPTED: 130,
 } as const;
 
 export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
@@ -19,6 +20,7 @@ export type CliErrorCode =
   | 'OUTPUT_WRITE_FAILED'
   | 'REPORT_VALIDATION_ERROR'
   | 'HISTORY_READ_FAILED'
+  | 'INTERACTIVE_NOT_AVAILABLE'
   | 'NOT_IMPLEMENTED'
   | 'INTERNAL_ERROR';
 

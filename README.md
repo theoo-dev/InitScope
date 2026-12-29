@@ -16,15 +16,35 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 9 — Repository Configuration (`initscope.config.json`):** `COMPLETE / MERGED`
 - **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `COMPLETE / MERGED`
 - **Phase 11 — Local Scan History:** `COMPLETE / MERGED`
-- **Phase 12 — Windows Integration Hardening and npm Alpha:** `IN PROGRESS`
+- **Phase 12 — Windows Integration Hardening and npm Alpha:** `COMPLETE / MERGED`
+- **Phase 13 — Interactive CLI and Unified Command Experience:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), and hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). History comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), and guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). Public GitHub repository scanning (Phase 14), the portable Windows executable and PowerShell bootstrapper (Phase 15), alpha release integrity/signing (Phase 16), history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
 
+## Interactive CLI and Unified Command Experience (Phase 13)
+
+Implemented under `src/cli/interactive/` on top of the existing scanner, configuration, reporting, and history APIs (zero new dependencies; zero scanner rules duplicated in UI modules):
+
+- **Entry behavior:**
+  - `initscope` with no arguments launches **Interactive Mode** when attached to an interactive terminal (TTY).
+  - `initscope --interactive` explicitly launches Interactive Mode (reserved entry flag for the future Phase 15 PowerShell bootstrapper).
+  - Running with no arguments in a non-TTY environment does **not** hang: it prints help plus guidance and exits `0`.
+  - Running `--interactive` in a non-TTY environment does **not** hang: it reports `Error [INTERACTIVE_NOT_AVAILABLE]` and exits `2`.
+  - Combining `--interactive` with commands or other options (except `--help`/`--version`) fails with `INVALID_ARGUMENT` (exit `2`).
+  - All existing direct Commander.js commands (`scan`, `history`, `config init`, `profiles list`), flags, JSON stdout cleanliness, and exit codes remain unchanged.
+- **Main menu:** `[1] Scan a Local Project`, `[2] Scan a GitHub Repository` (displays an explicit not-yet-available notice — remote scanning is planned for Phase 14), `[3] Scan History`, `[4] Help and Settings`, and `[5] Exit`.
+- **Guided local scanning:** Offers the current working directory on Enter, strips matching outer quotes from pasted Windows paths, validates paths using `validateTargetDirectory`, lets users adjust profile (`auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` — never `containerized`), config mode (auto / explicit / `--no-config`, without creating config files), failure threshold (`error` / `warning`), and history saving.
+- **Real scan progress & cancellation:** Emits optional `ScanProgressEvent` transitions from `runRepositoryScan` across all 6 actual pipeline stages (`discover`, `fingerprint`, `parse`, `environment`, `cross_validation`, `report`, marking disabled checks `(skipped)`). Progress output is never emitted during Raw CLI JSON mode.
+- **Results, finding detail, export, and history:** Renders `report.summary` verbatim from the canonical `ScanReport`, groups findings by status with drill-down detail views (`ruleId`, `title`, `category`, `status`, `severity`, `file:line`, `confidence`, `message`, `evidence`, `recommendation`), exports canonical JSON via `exportJsonReportApplication` (preserving overwrite protection), and browses saved local history entries using `listHistoryEntries`.
+- **Ctrl+C behavior:**
+  - **Interactive Mode:** Ctrl+C cancels the active prompt or cooperatively aborts an active scan (`AbortSignal`), skips saving incomplete scan history, restores terminal state (raw mode, listeners, stdin pause), and exits with code `130`.
+  - **Raw CLI Mode (future Phase 15 PowerShell session):** No permanent global `SIGINT` handlers are installed by the Interactive CLI. In the planned temporary PowerShell `initscope` function, Ctrl+C interrupts only the active command and leaves an idle PowerShell session open.
+
 ## Supported Platform, Ecosystems, and Alpha Packaging (Phase 12)
 
-- **Supported operating system:** **Windows** only for the initial alpha candidate (`windows-latest` CI matrix). Linux and macOS are **not yet supported** (Linux compatibility is deferred to Phase 16).
+- **Supported operating system:** **Windows** only for the initial alpha candidate (`windows-latest` CI matrix). Linux and macOS are **not yet supported** (Linux compatibility is deferred to Phase 20 under Roadmap v2.0).
 - **Supported Node.js runtimes:** `24.x` and `26.x` (`"engines": { "node": "^24.0.0 || ^26.0.0" }`); Node.js `26` is the primary development runtime.
 - **Alpha release-candidate status (not published):** `package.json` intentionally retains `"private": true`, provisional `"name": "initscope"`, and `"version": "0.0.0"` until the project owner explicitly approves the package name, publishing owner, and version. Do **not** assume `npm install -g initscope` is available from the public npm registry.
 - **Runtime package contents (`files` allowlist):** Only `dist/**/*.js`, `dist/**/*.d.ts`, `schemas/report.schema.json`, `schemas/config.schema.json`, plus npm-standard `package.json`, `README.md`, and `LICENSE`. Tests, `src/`, fixtures, source maps, `.github/`, `docs/`, `examples/`, and dev configs are excluded. `prepack` runs `npm run build` automatically.
@@ -343,7 +363,7 @@ Local scan history (Phase 11) is stored outside scanned repositories in the OS u
 | `maxDiagnostics`        | `500`               | Caps diagnostic records (`diagnosticsSuppressed` counts overflow)        |
 | `maxGitignoreSizeBytes` | `262,144` (256 KiB) | Bounds data reads for individual `.gitignore` files                      |
 
-When a limit is reached, discovery stops deterministically, sets `complete: false`, and records the reason in `truncatedReasons` (`max_files`, `max_depth`, `max_duration`). Because `maxDurationMs` is a **cooperative traversal budget**, checks execute before and after each filesystem operation and `.gitignore` read chunk without abandoning in-flight calls or leaking handles; an individual slow OS syscall may exceed the budget by its own duration. Limits are internal API options only (no CLI flags or `initscope.config.json` yet).
+When a limit is reached, discovery stops deterministically, sets `complete: false`, and records the reason in `truncatedReasons` (`max_files`, `max_depth`, `max_duration`). Because `maxDurationMs` is a **cooperative traversal budget**, checks execute before and after each filesystem operation and `.gitignore` read chunk without abandoning in-flight calls or leaking handles; an individual slow OS syscall may exceed the budget by its own duration. Discovery limits can be configured via `scan.limits` in `initscope.config.json` (Phase 9), while downstream Phase 5–7 analyzers retain their built-in `512 KiB` per-file ceiling.
 
 ### Sensitive-File Restrictions
 
@@ -370,7 +390,7 @@ Safe template files (`.env.example`, `.env.sample`, `.env.template`) are **not**
 
 ## Initial Runtime Requirements
 
-- **Operating System:** Windows (initial target platform; Linux compatibility is planned for Phase 16)
+- **Operating System:** Windows (initial target platform; Linux compatibility is planned for Phase 20 under Roadmap v2.0)
 - **Node.js:** `24.x` or `26.x` (`^24.0.0 || ^26.0.0`); Node.js `26` is the primary development runtime
 - **Package Manager:** `npm` (with committed `package-lock.json`)
 - **External Services:** None required (no database server, Docker, or `.env` file is needed for development)
@@ -433,6 +453,8 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 | Command                               | Current Behavior                                                                                                                                                             |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initscope`                           | Launches Interactive Mode when attached to a TTY; prints help + guidance and exits `0` in non-TTY environments                                                               |
+| `initscope --interactive`             | Explicitly launches Interactive Mode (exits `2` with `INTERACTIVE_NOT_AVAILABLE` when no TTY is available)                                                                   |
 | `initscope --help` (`-h`)             | Displays top-level help and exits `0`                                                                                                                                        |
 | `initscope --version` (`-V`)          | Prints the version from `package.json` and exits `0`                                                                                                                         |
 | `initscope scan [path]`               | Runs the read-only scan pipeline, renders terminal or canonical JSON output (stdout or `--output <path>`), and exits `0`, `1`, or `2` based on status-based threshold policy |
@@ -460,14 +482,17 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Exit Codes
 
-| Code | Meaning                                                                                                                     |
-| ---- | --------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Scan or command completed and no finding met the effective failure threshold                                                |
-| `1`  | Scan completed, and at least one finding met or exceeded the effective failure threshold (`status: "error"` or `"warning"`) |
-| `2`  | Operational, argument, path, config, report validation, output write, unknown command/option, or `NOT_IMPLEMENTED` error    |
+| Code  | Meaning                                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | Scan or command completed and no finding met the effective failure threshold                                                                      |
+| `1`   | Scan completed, and at least one finding met or exceeded the effective failure threshold (`status: "error"` or `"warning"`)                       |
+| `2`   | Operational, argument, path, config, report validation, output write, unknown command/option, non-TTY `--interactive`, or `NOT_IMPLEMENTED` error |
+| `130` | User interrupted an active prompt or scan with Ctrl+C in Interactive Mode                                                                         |
 
 ## Current Limitations
 
+- **Public GitHub repository scanning is not yet implemented** (planned for Phase 14); the Interactive menu entry clearly reports this status.
+- **Portable Windows executable and PowerShell bootstrapper are not yet implemented** (planned for Phase 15), and **signed alpha release integrity/attestations** are planned for Phase 16.
 - Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
 - **Windows shim/encoding note:** `initscope.cmd` and `initscope.ps1` shims work on Windows; when passing non-ASCII repository paths through legacy `cmd.exe`, ensure a UTF-8 codepage (`chcp 65001`) or invoke via PowerShell or `node <path>\dist\cli\bin.js`.
 - **External real-world repository validation:** Automated verification runs against in-repository fixture repositories; scanning external third-party repositories remains pending explicit owner permission.
@@ -476,7 +501,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 - History comparison (FR-014), deletion/cleanup/pruning commands, and database-backed history are deferred.
 - Local history stores plaintext JSON files (not encrypted), protected by filesystem permissions where supported.
 - FR-009 (Dockerfile and Docker Compose relationship checks, `DKR` rules) and FR-012 (self-contained HTML report generation) remain deferred.
-- Linux and macOS support are not yet implemented (Linux compatibility is planned for Phase 16).
+- Linux and macOS support are not yet implemented (Linux compatibility is planned for Phase 20 under Roadmap v2.0).
 
 ## Available Development Commands
 

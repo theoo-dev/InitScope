@@ -8,6 +8,7 @@ describe('EXIT_CODES', () => {
       SUCCESS: 0,
       THRESHOLD_EXCEEDED: 1,
       ERROR: 2,
+      INTERRUPTED: 130,
     });
   });
 });

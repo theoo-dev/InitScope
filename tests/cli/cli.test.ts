@@ -966,6 +966,7 @@ describe('InitScope CLI shell', () => {
 
       const helpRun = await execFileAsync(process.execPath, [binPath, '--help']);
       expect(helpRun.stdout).toContain('initscope');
+      expect(helpRun.stdout).toContain('--interactive');
 
       const scanRun = await execFileAsync(process.execPath, [binPath, 'scan', tempRoot], {
         env: {
@@ -982,6 +983,19 @@ describe('InitScope CLI shell', () => {
         code: EXIT_CODES.ERROR,
         stderr: expect.stringContaining('Error [UNKNOWN_COMMAND]:'),
       });
-    });
+    }, 15_000);
+
+    it('exits cleanly without hanging for no-arg and --interactive invocations without a TTY', async () => {
+      const noArgRun = await execFileAsync(process.execPath, [binPath], { timeout: 10_000 });
+      expect(noArgRun.stdout).toContain('Usage: initscope');
+      expect(noArgRun.stdout).toContain('Interactive Mode requires an interactive terminal');
+
+      await expect(
+        execFileAsync(process.execPath, [binPath, '--interactive'], { timeout: 10_000 }),
+      ).rejects.toMatchObject({
+        code: EXIT_CODES.ERROR,
+        stderr: expect.stringContaining('INTERACTIVE_NOT_AVAILABLE'),
+      });
+    }, 15_000);
   });
 });

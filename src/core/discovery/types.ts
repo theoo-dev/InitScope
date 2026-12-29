@@ -166,6 +166,8 @@ export interface DiscoveryOptions {
   readonly fs?: DiscoveryFsAdapter;
   readonly clock?: DiscoveryClock;
   readonly caseInsensitive?: boolean;
+  /** Optional cancellation signal checked cooperatively during traversal. */
+  readonly signal?: AbortSignal;
 }
 
 export interface SafeReadOptions {
