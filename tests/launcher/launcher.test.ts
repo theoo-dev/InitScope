@@ -35,6 +35,7 @@ interface MockReleaseConfig {
 }
 
 const LAUNCHER_PATH = path.resolve('launcher/launcher.ps1');
+const CONPTY_HELPER_PATH = path.resolve('tests/helpers/conpty-ctrlc.ps1');
 const PACKAGE_VERSION = (
   JSON.parse(readFileSync(path.resolve('package.json'), 'utf8')) as { version: string }
 ).version;
@@ -543,6 +544,14 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
         const keyArgs = `-TestPublicKeyModulusBase64Url ${psQuote(keyPair.publicKeyJwk.n)} -TestPublicKeyExponentBase64Url ${psQuote(keyPair.publicKeyJwk.e)} -AllowLoopbackForTesting`;
         releasesHandler = () => [buildValidSignedRelease('0.4.0-alpha.1')];
 
+        // Snapshot $PROFILE before running the launcher so step 8 compares before vs after accurately.
+        const profileInfoScript = `$exists = Test-Path -LiteralPath $PROFILE; Write-Output ('PROFILE_EXISTS=' + $exists); if ($exists) { Write-Output ('PROFILE_HASH=' + (Get-FileHash -LiteralPath $PROFILE -Algorithm SHA256).Hash) }`;
+        const profileBefore = await runPsScript(shell, profileInfoScript);
+        expect(profileBefore.exitCode).toBe(0);
+        const profileBeforeExists = profileBefore.stdout.match(/PROFILE_EXISTS=(True|False)/)?.[1];
+        const profileBeforeHash = profileBefore.stdout.match(/PROFILE_HASH=([A-F0-9]+)/)?.[1];
+        expect(profileBeforeExists).toBeDefined();
+
         // 0. Invoke-Expression (`irm | iex` simulation) does not mutate caller session state or leak helpers.
         const iexScript = [
           `$ErrorActionPreference = 'Continue'`,
@@ -747,35 +756,57 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
         expect(repairedNodeRun.exitCode, repairedNodeRun.stderr).toBe(0);
         expect(repairedNodeRun.stdout).toContain(`REPAIRED_NODE_VER=${PACKAGE_VERSION}`);
 
-        // 7. Terminating a running child process started via the cached runtime leaves the PowerShell session alive.
-        // Note: live CTRL_C_EVENT console interruption is not automated in headless CI.
-        const childAbortScript = [
-          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode raw ${keyArgs}`,
-          `$p = Start-Process -FilePath $global:__InitScopeSessionState.RuntimeExe -ArgumentList @($global:__InitScopeSessionState.EntryPath, 'scan', '--repo', 'octocat/Hello-World') -NoNewWindow -PassThru`,
-          `Start-Sleep -Milliseconds 150`,
-          `if (-not $p.HasExited) { $p.Kill(); $null = $p.WaitForExit(5000) }`,
-          `Write-Output ('SESSION_ALIVE=True')`,
-          `Write-Output ('AFTER_KILL_VER=' + (initscope --version))`,
-        ].join('; ');
-        const childAbortRun = await runPsScript(shell, childAbortScript);
-        expect(childAbortRun.exitCode, childAbortRun.stderr).toBe(0);
-        expect(childAbortRun.stdout).toContain('SESSION_ALIVE=True');
-        expect(childAbortRun.stdout).toContain(`AFTER_KILL_VER=${PACKAGE_VERSION}`);
-
-        // 8. Verify launcher did not create or modify $PROFILE.
-        const profileCheck = await runPsScript(
+        // 7. Real Win32 ConPTY Ctrl+C (0x03) interrupts active InitScope (--interactive) and a
+        // cooked-mode child process, preserves idle-prompt Ctrl+C behavior, and leaves the parent
+        // PowerShell session usable for subsequent `initscope --version` calls.
+        const conptyRun = await runPsScript(
           shell,
-          `Write-Output ('PROFILE_PATH=' + $PROFILE); Write-Output ('PROFILE_EXISTS=' + (Test-Path -LiteralPath $PROFILE))`,
+          `& ${psQuote(CONPTY_HELPER_PATH)} -ShellCommand ${psQuote(`${shell.command} -NoProfile -NoLogo`)} -LauncherPath ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Modulus ${psQuote(keyPair.publicKeyJwk.n)} -Exponent ${psQuote(keyPair.publicKeyJwk.e)}`,
+          { timeoutMs: 90_000 },
         );
-        expect(profileCheck.exitCode).toBe(0);
-        const profileExistsLine = profileCheck.stdout.match(/PROFILE_EXISTS=(True|False)/)?.[1];
-        expect(profileExistsLine).toBeDefined();
-        if (profileExistsLine === 'True') {
-          const profilePath = profileCheck.stdout.match(/PROFILE_PATH=(.+)/)?.[1]?.trim();
-          if (profilePath !== undefined) {
-            expect(await readFile(profilePath, 'utf8')).not.toContain('__InitScopeSessionState');
-          }
-        }
+        expect(conptyRun.exitCode, conptyRun.stderr).toBe(0);
+        const conptyResult = JSON.parse(conptyRun.stdout.trim()) as {
+          RawRegistered: boolean;
+          InteractiveStarted: boolean;
+          InteractiveExited: boolean;
+          InteractiveCtrlCExit: number;
+          PostInteractiveVersion: string;
+          PostInteractiveExit: number;
+          CookedStarted: boolean;
+          CookedAlive: boolean;
+          CookedVersion: string;
+          CookedExit: number;
+          IdleAlive: boolean;
+          IdleVersion: string;
+          IdleExit: number;
+          ShellExited: boolean;
+          ReaderNote: string;
+          RawTail: string;
+        };
+        const conptyDiag = `${conptyResult.ReaderNote ? `[${conptyResult.ReaderNote}] ` : ''}${conptyResult.RawTail}`;
+        expect(conptyResult.RawRegistered, conptyDiag).toBe(true);
+        expect(conptyResult.InteractiveStarted, conptyDiag).toBe(true);
+        expect(conptyResult.InteractiveExited, conptyDiag).toBe(true);
+        expect(conptyResult.InteractiveCtrlCExit, conptyDiag).toBe(130);
+        expect(conptyResult.PostInteractiveVersion, conptyDiag).toBe(PACKAGE_VERSION);
+        expect(conptyResult.PostInteractiveExit, conptyDiag).toBe(0);
+        expect(conptyResult.CookedStarted, conptyDiag).toBe(true);
+        expect(conptyResult.CookedAlive, conptyDiag).toBe(true);
+        expect(conptyResult.CookedVersion, conptyDiag).toBe(PACKAGE_VERSION);
+        expect(conptyResult.CookedExit, conptyDiag).toBe(0);
+        expect(conptyResult.IdleAlive, conptyDiag).toBe(true);
+        expect(conptyResult.IdleVersion, conptyDiag).toBe(PACKAGE_VERSION);
+        expect(conptyResult.IdleExit, conptyDiag).toBe(0);
+        expect(conptyResult.ShellExited, conptyDiag).toBe(true);
+        expect(conptyResult.ReaderNote).toBe('');
+
+        // 8. Verify launcher did not create or modify $PROFILE compared to step 0 baseline.
+        const profileAfter = await runPsScript(shell, profileInfoScript);
+        expect(profileAfter.exitCode).toBe(0);
+        const profileAfterExists = profileAfter.stdout.match(/PROFILE_EXISTS=(True|False)/)?.[1];
+        const profileAfterHash = profileAfter.stdout.match(/PROFILE_HASH=([A-F0-9]+)/)?.[1];
+        expect(profileAfterExists).toBe(profileBeforeExists);
+        expect(profileAfterHash).toBe(profileBeforeHash);
       });
     });
   }

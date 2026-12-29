@@ -46,6 +46,20 @@ After verifying or locating a cached release under `%LOCALAPPDATA%\InitScope\rel
   - Run `initscope-unload` to remove the temporary functions sooner, or simply close the PowerShell window.
 - **`[3] Exit`**: exits cleanly without launching InitScope or registering session functions.
 
+## Manual Ctrl+C Verification Procedure
+
+Automated tests (`tests/launcher/launcher.test.ts` + `tests/helpers/conpty-ctrlc.ps1`) exercise real Win32 ConPTY Ctrl+C (`0x03`) delivery on both Windows PowerShell 5.1 and PowerShell 7.x. To confirm manually on a real interactive Windows console (including during Phase 16 clean-VM acceptance):
+
+1. Open a normal Windows PowerShell 5.1 or PowerShell 7.x terminal (no admin required).
+2. Run `launcher.ps1` and select **`[2] Raw CLI Mode`**.
+3. Run `initscope --interactive`, wait for the main menu, and press **Ctrl+C**.
+   - Confirm InitScope exits cleanly back to the PowerShell prompt with `$LASTEXITCODE` equal to `130`.
+4. Run `initscope --version` and confirm the version prints cleanly (`$LASTEXITCODE` equal to `0`).
+5. Run a long-running native command in the same session (for example, `& $global:__InitScopeSessionState.RuntimeExe -e "setInterval(() => {}, 1000)"`) and press **Ctrl+C**.
+   - Confirm the child process stops, the PowerShell session stays open, and `initscope --version` still succeeds.
+6. Press **Ctrl+C** at the idle PowerShell prompt and confirm normal PowerShell prompt behavior is unchanged (the session does not close).
+7. Run `initscope-unload` and confirm `Get-Command initscope -ErrorAction SilentlyContinue` returns nothing.
+
 ## Phase 15 vs Phase 16 Signing Boundary
 
 - **Phase 15 (current):** Implements full RSA-SHA256 manifest verification, schema validation, SHA-256 artifact verification, safe ZIP extraction, atomic cache installation, concurrency locking, and offline fallback. Automated tests use ephemeral per-test RSA-2048 keypairs injected via `-TestPublicKeyModulusBase64Url` and `-TestPublicKeyExponentBase64Url`. No production private or public key is committed.
