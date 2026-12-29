@@ -282,7 +282,7 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
 
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(workRoot, { recursive: true, force: true });
+    await rm(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   });
 
   it('detects both Windows PowerShell 5.1 and PowerShell 7.x', () => {
@@ -503,7 +503,10 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
             shell,
             `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit ${keyArgs}`,
           );
+          const escChar = String.fromCharCode(0x1b);
+          const ansiPattern = new RegExp(`${escChar}\\[[0-9;]*m`, 'g');
           const normalizedOutput = `${res.stdout}\n${res.stderr}`
+            .replaceAll(ansiPattern, '')
             .replaceAll(/\r?\n\s*\|\s*/g, ' ')
             .replaceAll(/\s+/g, ' ');
           expect(res.exitCode, `${testCase.name} should fail`).not.toBe(0);

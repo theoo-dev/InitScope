@@ -66,7 +66,7 @@ describe('isolated-PATH clean-environment execution (Option B portable artifact)
   });
 
   afterAll(async () => {
-    await rm(workRoot, { recursive: true, force: true });
+    await rm(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   });
 
   it('cannot find system node or npm on PATH, yet executes the portable InitScope bundle end-to-end', () => {

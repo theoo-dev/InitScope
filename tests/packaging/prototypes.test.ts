@@ -158,7 +158,7 @@ describe('portable Windows packaging prototypes', () => {
   });
 
   afterAll(async () => {
-    await rm(workRoot, { recursive: true, force: true });
+    await rm(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   });
 
   it('runs core CLI commands, local scans, config, JSON export, schema 1.0/1.1 history, and error handling on built prototypes', async () => {
