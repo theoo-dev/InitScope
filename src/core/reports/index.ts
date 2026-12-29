@@ -22,6 +22,8 @@ export {
   type TerminalColorEnvOptions,
 } from './terminal.js';
 
+export { formatHistoryProjectLabel, formatReportSourceSummary } from './terminal-format.js';
+
 export {
   ReportOutputError,
   defaultReportOutputFs,

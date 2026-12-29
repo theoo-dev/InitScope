@@ -8,6 +8,12 @@ import {
 } from '../core/history/index.js';
 import type { ReportOutputFsAdapter } from '../core/reports/index.js';
 import {
+  SourceAcquisitionError,
+  parseGitHubRef,
+  parseGitHubRepositoryInput,
+  type GitHubAcquisitionOptions,
+} from '../sources/index.js';
+import {
   CliError,
   EXIT_CODES,
   formatCliError,
@@ -39,6 +45,7 @@ export interface CliRuntimeDeps {
   readonly historyDir?: string;
   readonly historyFs?: HistoryFsAdapter;
   readonly historyIdFactory?: () => string;
+  readonly githubAcquisition?: GitHubAcquisitionOptions;
   readonly version?: string;
   readonly isTTY?: boolean;
   readonly isInputTTY?: boolean;
@@ -63,6 +70,8 @@ const SCAN_VALUE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['--output', 'an output file path'],
   ['--config', 'a configuration file path'],
   ['--fail-on', 'a failure threshold'],
+  ['--repo', 'a public GitHub repository URL or owner/name'],
+  ['--ref', 'a Git branch, tag, or commit reference'],
 ]);
 
 const RECOGNIZED_SCAN_OPTIONS: ReadonlySet<string> = new Set([
@@ -242,8 +251,15 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
   // Scan command
   const scanCommand = program
     .command('scan')
-    .description('Scan a local repository directory for readiness and configuration consistency')
-    .argument('[path]', 'target repository directory path (defaults to current working directory)')
+    .description(
+      'Scan a local repository directory or public GitHub repository for readiness and configuration consistency',
+    )
+    .argument(
+      '[path]',
+      'target local repository directory path (defaults to current working directory; cannot be combined with --repo)',
+    )
+    .option('--repo <repository>', 'public GitHub repository URL or owner/name')
+    .option('--ref <reference>', 'branch, tag, or commit reference (requires --repo)')
     .option('--profile <name>', `repository profile (${ALLOWED_PROFILES.join(', ')})`, 'auto')
     .option('--format <format>', `report format (${ALLOWED_FORMATS.join(', ')})`, 'terminal')
     .option('--output <path>', 'write canonical JSON report to a file (requires --format json)')
@@ -257,6 +273,8 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
 
   let explicitConfigPath: string | undefined;
   let explicitOutputPath: string | undefined;
+  let explicitRepo: string | undefined;
+  let explicitRef: string | undefined;
   let hasNoConfigFlag = false;
   let hasNoHistoryFlag = false;
   let hasExplicitProfile = false;
@@ -267,6 +285,12 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
   });
   scanCommand.on('option:output', (value: string) => {
     explicitOutputPath = value;
+  });
+  scanCommand.on('option:repo', (value: string) => {
+    explicitRepo = value;
+  });
+  scanCommand.on('option:ref', (value: string) => {
+    explicitRef = value;
   });
   scanCommand.on('option:no-config', () => {
     hasNoConfigFlag = true;
@@ -290,37 +314,102 @@ export function createCliProgram(deps: CliRuntimeDeps = {}): CliProgramContext {
       hasNoConfigFlag,
       hasNoHistoryFlag,
       failOn: rawOpts.failOn,
+      repo: explicitRepo,
+      ref: explicitRef,
     });
 
-    const targetPath = await validateTargetDirectory(targetArg, {
-      cwd: deps.cwd,
-      fsAccess: deps.fsAccess,
-    });
+    if (explicitRepo !== undefined && targetArg !== undefined) {
+      throw new CliError(
+        'INVALID_ARGUMENT',
+        'A local path argument cannot be combined with "--repo".',
+        {
+          hint: 'Pass either a local directory path or "--repo <owner/repo>", not both.',
+        },
+      );
+    }
 
     const cliOverrides = {
       ...(hasExplicitProfile ? { profile: options.profile } : {}),
       ...(hasExplicitFailOn ? { failOn: options.failOn } : {}),
     };
 
-    commandExitCode = await handlers.scan(
-      { targetPath, options },
-      {
-        cliOverrides,
-        cwd: deps.cwd,
-        version,
-        stdout,
-        stderr,
-        isTTY: deps.isTTY,
-        env: deps.env,
-        terminalWidth: deps.terminalWidth,
-        now: deps.now,
-        fs: deps.fs,
-        reportOutputFs: deps.reportOutputFs,
-        historyDir: deps.historyDir,
-        historyFs: deps.historyFs,
-        historyIdFactory: deps.historyIdFactory,
-      },
-    );
+    const handlerContext = {
+      cliOverrides,
+      cwd: deps.cwd,
+      version,
+      stdout,
+      stderr,
+      isTTY: deps.isTTY,
+      env: deps.env,
+      terminalWidth: deps.terminalWidth,
+      now: deps.now,
+      fs: deps.fs,
+      reportOutputFs: deps.reportOutputFs,
+      historyDir: deps.historyDir,
+      historyFs: deps.historyFs,
+      historyIdFactory: deps.historyIdFactory,
+      githubAcquisition: deps.githubAcquisition,
+    };
+
+    if (explicitRepo !== undefined) {
+      let normalizedRepo: string;
+      let normalizedRef: string | undefined;
+      try {
+        normalizedRepo = parseGitHubRepositoryInput(explicitRepo).fullName;
+        normalizedRef = explicitRef !== undefined ? parseGitHubRef(explicitRef) : undefined;
+      } catch (error) {
+        if (error instanceof SourceAcquisitionError) {
+          throw new CliError(error.code, error.message, {
+            hint: error.hint,
+            cause: error,
+          });
+        }
+        throw error;
+      }
+
+      const controller = new AbortController();
+      const onSigint = (): void => {
+        controller.abort(new Error('SIGINT'));
+      };
+      const callerSignal = deps.githubAcquisition?.signal;
+      const onCallerAbort = (): void => {
+        controller.abort(callerSignal?.reason);
+      };
+      if (callerSignal !== undefined) {
+        if (callerSignal.aborted) {
+          onCallerAbort();
+        } else {
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+      process.once('SIGINT', onSigint);
+      try {
+        commandExitCode = await handlers.scan(
+          {
+            github: {
+              repository: normalizedRepo,
+              ...(normalizedRef !== undefined ? { ref: normalizedRef } : {}),
+            },
+            options,
+          },
+          {
+            ...handlerContext,
+            signal: controller.signal,
+          },
+        );
+      } finally {
+        process.removeListener('SIGINT', onSigint);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+      }
+      return;
+    }
+
+    const targetPath = await validateTargetDirectory(targetArg, {
+      cwd: deps.cwd,
+      fsAccess: deps.fsAccess,
+    });
+
+    commandExitCode = await handlers.scan({ targetPath, options }, handlerContext);
   });
 
   configureCommandIO(scanCommand, stdout);
@@ -456,6 +545,7 @@ export async function runCli(
       historyDir: deps.historyDir,
       historyFs: deps.historyFs,
       historyIdFactory: deps.historyIdFactory,
+      githubAcquisition: deps.githubAcquisition,
       version: deps.version,
       isTTY: deps.isTTY,
       isInputTTY: deps.isInputTTY,
@@ -480,6 +570,7 @@ export async function runCli(
       historyDir: deps.historyDir,
       historyFs: deps.historyFs,
       historyIdFactory: deps.historyIdFactory,
+      githubAcquisition: deps.githubAcquisition,
       terminal: deps.interactiveTerminal,
       stdout,
       stderr,

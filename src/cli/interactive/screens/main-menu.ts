@@ -1,9 +1,8 @@
-import { promptMenuChoice, promptPause } from '../prompts.js';
+import { promptMenuChoice } from '../prompts.js';
 import {
   renderBanner,
   renderDivider,
   renderMenuItem,
-  renderNotice,
   renderWrappedParagraph,
 } from '../terminal.js';
 import type { InteractiveTerminal } from '../types.js';
@@ -29,7 +28,7 @@ export async function showMainMenuScreen(terminal: InteractiveTerminal): Promise
       terminal,
       2,
       'Scan a GitHub Repository',
-      'Public GitHub repository scanning (not yet available).',
+      'Analyze a public GitHub repository snapshot.',
     ),
   );
   terminal.write(
@@ -67,24 +66,4 @@ export async function showMainMenuScreen(terminal: InteractiveTerminal): Promise
     default:
       return 'exit';
   }
-}
-
-export async function showGitHubNotAvailableScreen(
-  terminal: InteractiveTerminal,
-): Promise<'back' | 'interrupt'> {
-  terminal.write(renderBanner(terminal, 'GitHub Repository Scan'));
-  terminal.write('\n');
-  terminal.write(
-    renderNotice(
-      terminal,
-      'info',
-      'Public GitHub repository scanning is not yet available in this version.',
-      'Remote repository acquisition is planned for Phase 14. Use "Scan a Local Project" for local directories.',
-    ),
-  );
-  terminal.write('\n');
-  terminal.write(renderDivider(terminal));
-
-  const pause = await promptPause(terminal, '  Press Enter to return to the main menu: ');
-  return pause === 'interrupt' ? 'interrupt' : 'back';
 }

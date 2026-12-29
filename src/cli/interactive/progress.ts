@@ -1,5 +1,6 @@
 import { ANSI, wrapSegment } from '../../core/reports/terminal-format.js';
 import type { ScanProgressCallback, ScanProgressEvent } from '../../core/scanner/index.js';
+import type { AcquisitionProgressCallback, AcquisitionProgressEvent } from '../../sources/index.js';
 import { styleText } from './terminal.js';
 import type { InteractiveTerminal } from './types.js';
 
@@ -58,6 +59,46 @@ export function createInteractiveProgressCallback(
     }
     terminal.write(
       formatProgressLine(event, {
+        color: terminal.color,
+        width: terminal.getWidth(),
+      }),
+    );
+  };
+}
+
+/**
+ * Formats a real remote-source acquisition stage transition without fake percentages.
+ */
+export function formatAcquisitionProgressLine(
+  event: AcquisitionProgressEvent,
+  options: FormatProgressOptions,
+): string {
+  const prefixPlain = '[GitHub] ';
+  const firstAvail = Math.max(10, options.width - 2 - prefixPlain.length);
+  const contIndent = ' '.repeat(2 + prefixPlain.length);
+  const contAvail = Math.max(10, options.width - contIndent.length);
+
+  const wrapped = wrapSegment(`${event.label}...`, firstAvail, contAvail);
+  const prefixStyled = styleText(options.color, ANSI.cyan, prefixPlain.trimEnd());
+  const lines = [`  ${prefixStyled} ${wrapped[0] ?? ''}`];
+  for (let i = 1; i < wrapped.length; i += 1) {
+    lines.push(`${contIndent}${wrapped[i] ?? ''}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Creates an `AcquisitionProgressCallback` bound to an `InteractiveTerminal`.
+ */
+export function createInteractiveAcquisitionProgressCallback(
+  terminal: InteractiveTerminal,
+): AcquisitionProgressCallback {
+  return (event: AcquisitionProgressEvent): void => {
+    if (event.status === 'completed') {
+      return;
+    }
+    terminal.write(
+      formatAcquisitionProgressLine(event, {
         color: terminal.color,
         width: terminal.getWidth(),
       }),

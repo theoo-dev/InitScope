@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://initscope.dev/schemas/report/1.0/report.schema.json",
+  "$id": "https://initscope.dev/schemas/report/1.1/report.schema.json",
   "title": "InitScope Canonical Scan Report",
-  "description": "Canonical JSON report envelope emitted by InitScope static repository readiness scans (InitScope report schemaVersion 1.0, authored in JSON Schema Draft 2020-12).",
+  "description": "Canonical JSON report envelope emitted by InitScope static repository readiness scans (InitScope report schemaVersion 1.1 with backward-compatible validation for 1.0, authored in JSON Schema Draft 2020-12).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,10 +15,26 @@
     "summary",
     "findings"
   ],
+  "allOf": [
+    {
+      "if": {
+        "required": ["schemaVersion"],
+        "properties": { "schemaVersion": { "const": "1.0" } }
+      },
+      "then": { "properties": { "source": false } }
+    },
+    {
+      "if": {
+        "required": ["schemaVersion"],
+        "properties": { "schemaVersion": { "const": "1.1" } }
+      },
+      "then": { "required": ["source"] }
+    }
+  ],
   "properties": {
     "schemaVersion": {
-      "const": "1.0",
-      "description": "InitScope canonical report schema version (distinct from the JSON Schema draft, tool version, and rule-set version)."
+      "enum": ["1.0", "1.1"],
+      "description": "InitScope canonical report schema version (distinct from the JSON Schema draft, tool version, and rule-set version). Reports using 1.1 require structured source provenance; legacy 1.0 reports omit source."
     },
     "tool": {
       "$ref": "#/$defs/tool"
@@ -26,9 +42,12 @@
     "project": {
       "$ref": "#/$defs/project"
     },
+    "source": {
+      "$ref": "#/$defs/source"
+    },
     "profiles": {
       "type": "array",
-      "description": "Applied repository validation profiles (unique, canonically ordered by createScanReport/serializeScanReport). The deferred 'containerized' profile (FR-009) is not valid in v1.0.",
+      "description": "Applied repository validation profiles (unique, canonically ordered by createScanReport/serializeScanReport). The deferred 'containerized' profile (FR-009) is not valid in v1.0/v1.1.",
       "minItems": 1,
       "uniqueItems": true,
       "items": {
@@ -98,6 +117,53 @@
           "description": "Optional Git branch name when available."
         }
       }
+    },
+    "source": {
+      "description": "Structured source provenance describing whether the scan targeted a local directory or a public GitHub repository snapshot.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "const": "local"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "repositoryUrl", "requestedRef", "resolvedCommit"],
+          "properties": {
+            "kind": {
+              "const": "github"
+            },
+            "repository": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{1,2}$)(?!.*\\.[Gg][Ii][Tt]$)[A-Za-z0-9._-]{1,100}$",
+              "description": "Normalized GitHub owner/repository identity."
+            },
+            "repositoryUrl": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{1,2}$)(?!.*\\.[Gg][Ii][Tt]$)[A-Za-z0-9._-]{1,100}$",
+              "description": "Canonical HTTPS GitHub repository URL."
+            },
+            "requestedRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^\\S+$",
+              "description": "Requested branch, tag, or commit reference (or default branch name when omitted)."
+            },
+            "resolvedCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$",
+              "description": "Immutable 40-character lowercase Git commit SHA downloaded and scanned."
+            }
+          }
+        }
+      ]
     },
     "profileId": {
       "type": "string",

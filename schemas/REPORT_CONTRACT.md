@@ -9,7 +9,7 @@ InitScope deliberately separates four version concepts:
 | Field / Concept        | Value / Location                               | Purpose                                                                 |
 | ---------------------- | ---------------------------------------------- | ----------------------------------------------------------------------- |
 | JSON Schema draft      | `https://json-schema.org/draft/2020-12/schema` | Standard specification used to author `schemas/report.schema.json`      |
-| Report `schemaVersion` | `"1.0"`                                        | Structure/compatibility version of the InitScope report envelope itself |
+| Report `schemaVersion` | `"1.1"` (accepts legacy `"1.0"`)               | Structure/compatibility version of the InitScope report envelope itself |
 | `tool.version`         | SemVer string (e.g., `"0.0.0"`)                | Version of the InitScope CLI/engine that produced the report            |
 | `ruleSetVersion`       | SemVer string (e.g., `"0.1.0"`)                | Version of the validation rule set used during scanning                 |
 
@@ -33,7 +33,7 @@ A `pass` finding may still carry `severity: "error"` (indicating that a failure 
 
 ## Unknown Properties Policy
 
-`schemas/report.schema.json` sets `"additionalProperties": false` on the root envelope and every nested object (`tool`, `project`, `summary`, `finding`). Unrecognized properties are rejected during validation so downstream consumers can rely on a strict, predictable contract.
+`schemas/report.schema.json` sets `"additionalProperties": false` on the root envelope and every nested object (`tool`, `project`, `source`, `summary`, `finding`). Unrecognized properties are rejected during validation so downstream consumers can rely on a strict, predictable contract.
 
 ## Summary Derivation
 
@@ -90,9 +90,17 @@ Findings sharing the same `ruleId` remain **distinct** when they differ in `file
 
 ## Rule-Set Versioning Policy (Phase 10)
 
-- `RULE_SET_VERSION` is exported from `src/core/domain/reports.ts` (and `src/index.ts`) independently of `REPORT_SCHEMA_VERSION` (`"1.0"`) and CLI `tool.version` (`package.json`).
+- `RULE_SET_VERSION` is exported from `src/core/domain/reports.ts` (and `src/index.ts`) independently of `REPORT_SCHEMA_VERSION` (`"1.1"`) and CLI `tool.version` (`package.json`).
 - The initial v0.1 implemented rule catalogue uses `"0.1.0"`.
 - Bump `RULE_SET_VERSION` when rule semantics, active rule IDs, or finding classification rules change; bump `REPORT_SCHEMA_VERSION` only when the report envelope structure changes.
+
+## Source Provenance & Schema 1.1 Compatibility (Phase 14)
+
+- Newly generated reports emit `schemaVersion: "1.1"` with a required `source` object:
+  - Local scans: `{ "kind": "local" }` (never exposes absolute local filesystem paths).
+  - Public GitHub scans: `{ "kind": "github", "repository": "owner/repo", "repositoryUrl": "https://github.com/owner/repo", "requestedRef": "<ref>", "resolvedCommit": "<40-char-sha>" }` (never exposes temporary extraction paths).
+- `schemas/report.schema.json` and `validateScanReport` remain backward-compatible with legacy `schemaVersion: "1.0"` reports (which must omit `source`).
+- `serializeScanReport` preserves `schemaVersion: "1.0"` when re-serializing valid legacy reports and emits canonical `source` ordering right after `project` for `schemaVersion: "1.1"`.
 
 ## Single-Source Rendering & Failure Thresholds (Phase 10)
 
@@ -103,8 +111,9 @@ Findings sharing the same `ruleId` remain **distinct** when they differ in `file
   - `pass` findings with `severity: "error"` and `not_checked` findings with `severity: "warning"` do not fail a scan.
 - Explicit `--output <path>` exports require `--format json`, resolve relative to the CLI working directory, use exclusive creation (`O_CREAT | O_EXCL | O_WRONLY`, mode `0o600`), refuse to overwrite existing files, and make a best-effort attempt to remove partially written files on write failure (preserving the original write error and reporting `partialFileMayRemain: true` when cleanup fails).
 
-## Local Scan History Persistence (Phase 11)
+## Local Scan History Persistence (Phase 11 & Phase 14)
 
 - Local scan history persists **existing canonical `ScanReport` JSON files verbatim** via `serializeScanReport` and validates loaded entries via `validateScanReport`.
-- No separate history report schema is introduced, and `schemas/report.schema.json`, `REPORT_SCHEMA_VERSION` (`"1.0"`), and `RULE_SET_VERSION` (`"0.1.0"`) remain unchanged.
+- No separate history report schema is introduced. Existing `schemaVersion: "1.0"` history records remain readable alongside `schemaVersion: "1.1"` records and are never rewritten or discarded.
+- Remote GitHub scans record stable repository identity (`source.repository`, `source.repositoryUrl`, `source.requestedRef`, `source.resolvedCommit`), never temporary extraction paths.
 - Record identifiers live in the filename (`<YYYYMMDDTHHMMSSmmmZ>_<uuid>.json`), never inside the `ScanReport` envelope.

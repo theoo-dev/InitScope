@@ -73,8 +73,105 @@ describe('validateScanReport', () => {
     expect(result.valid).toBe(true);
     if (result.valid) {
       expect(result.issues).toEqual([]);
-      expect(result.report.schemaVersion).toBe('1.0');
+      expect(result.report.schemaVersion).toBe('1.1');
+      expect(result.report.source).toEqual({ kind: 'local' });
     }
+  });
+
+  it('remains backward compatible with legacy schema 1.0 reports without source and rejects invalid 1.0/1.1 combinations', () => {
+    const legacyReport = createScanReport({
+      schemaVersion: '1.0',
+      tool: { name: 'InitScope', version: '0.0.0' },
+      project: { name: 'acme-web-portal', commit: 'a1b2c3d', branch: 'main' },
+      profiles: ['node'],
+      timestamp: '2026-12-26T16:00:00.000Z',
+      ruleSetVersion: '0.1.0',
+      findings: [],
+    });
+    expect(legacyReport.schemaVersion).toBe('1.0');
+    expect('source' in legacyReport).toBe(false);
+    expect(validateScanReport(legacyReport).valid).toBe(true);
+
+    // schema 1.0 must reject source
+    expect(validateScanReport({ ...legacyReport, source: { kind: 'local' } }).valid).toBe(false);
+
+    // schema 1.1 must require source
+    const v11Base = makeValidReport();
+    const { source: _omit, ...withoutSource } = v11Base;
+    expect(validateScanReport(withoutSource).valid).toBe(false);
+
+    // valid GitHub provenance
+    const githubReport = createScanReport({
+      tool: { name: 'InitScope', version: '0.0.0' },
+      project: { name: 'demo', commit: 'a'.repeat(40), branch: 'main' },
+      source: {
+        kind: 'github',
+        repository: 'octocat/demo',
+        repositoryUrl: 'https://github.com/octocat/demo',
+        requestedRef: 'main',
+        resolvedCommit: 'a'.repeat(40),
+      },
+      profiles: ['node'],
+      timestamp: '2026-12-29T10:00:00.000Z',
+      ruleSetVersion: '0.1.0',
+      findings: [],
+    });
+    expect(validateScanReport(githubReport).valid).toBe(true);
+
+    // invalid GitHub provenance values
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: {
+          ...githubReport.source,
+          resolvedCommit: 'shortsha',
+        },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: {
+          ...githubReport.source,
+          repositoryUrl: 'http://github.com/octocat/demo',
+        },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: { kind: 'local', extra: true },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: {
+          ...githubReport.source,
+          repository: 'octocat/..',
+          repositoryUrl: 'https://github.com/octocat/..',
+        },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: {
+          ...githubReport.source,
+          repository: 'octocat/demo.git',
+          repositoryUrl: 'https://github.com/octocat/demo.git',
+        },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateScanReport({
+        ...githubReport,
+        source: {
+          ...githubReport.source,
+          repositoryUrl: 'https://github.com/other/repo',
+        },
+      }).valid,
+    ).toBe(false);
   });
 
   it('rejects missing required top-level properties', () => {

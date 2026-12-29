@@ -8,8 +8,10 @@ export function serializeScanReport(report: ScanReport): string {
   }
 
   const canonical = createScanReport({
+    schemaVersion: validation.report.schemaVersion,
     tool: validation.report.tool,
     project: validation.report.project,
+    ...(validation.report.source !== undefined ? { source: validation.report.source } : {}),
     profiles: validation.report.profiles,
     timestamp: validation.report.timestamp,
     ruleSetVersion: validation.report.ruleSetVersion,

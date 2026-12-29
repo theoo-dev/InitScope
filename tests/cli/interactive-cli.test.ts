@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,7 +14,9 @@ import {
   listHistoryEntries,
   validateScanReport,
   type DiscoveryFsAdapter,
+  type GitHubFetchLike,
 } from '../../src/index.js';
+import { buildTarGzBuffer } from '../helpers/tar-utils.js';
 
 interface ScriptedTerminalOptions {
   readonly inputs: readonly LineReadResult[];
@@ -273,8 +275,8 @@ describe('Interactive CLI and unified command experience', () => {
     });
   });
 
-  describe('main menu navigation and GitHub placeholder', () => {
-    it('handles invalid menu choices, GitHub not-yet-available notice, Esc, and Exit', async () => {
+  describe('main menu navigation and GitHub repository scan', () => {
+    it('handles invalid menu choices, Esc from GitHub screen, and Exit', async () => {
       const terminal = new ScriptedTerminal({
         inputs: [
           val('9'), // invalid
@@ -294,9 +296,97 @@ describe('Interactive CLI and unified command experience', () => {
       expect(exitCode).toBe(EXIT_CODES.SUCCESS);
       expect(terminal.output).toContain('Invalid selection "9"');
       expect(terminal.output).toContain('Invalid selection "abc"');
-      expect(terminal.output).toContain('not yet available');
-      expect(terminal.output).toContain('Phase 14');
+      expect(terminal.output).toContain('Enter a public GitHub repository:');
       expect(terminal.output).toContain('Goodbye.');
+    });
+
+    it('completes a guided GitHub scan, shows acquisition stages and provenance, exports JSON, saves history, and cleans up temp files', async () => {
+      const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+      const workspaceBase = path.join(tempRoot, 'gh-workspaces');
+      const exportPath = path.join(tempRoot, 'gh-export.json');
+      const tar = buildTarGzBuffer([
+        { name: 'octocat-demo-a1b2c3d/', typeFlag: '5' },
+        {
+          name: 'octocat-demo-a1b2c3d/package.json',
+          typeFlag: '0',
+          content: JSON.stringify({ name: 'demo', engines: { node: '^24.0.0' } }),
+        },
+      ]);
+      const fetchImpl: GitHubFetchLike = async (url) => {
+        if (url === 'https://api.github.com/repos/octocat/demo') {
+          return new Response(
+            JSON.stringify({ full_name: 'octocat/demo', default_branch: 'main', private: false }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url === 'https://api.github.com/repos/octocat/demo/commits/v1.0.0') {
+          return new Response(JSON.stringify({ sha }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === `https://api.github.com/repos/octocat/demo/tarball/${sha}`) {
+          return new Response(new Uint8Array(tar), { status: 200 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      };
+
+      const terminal = new ScriptedTerminal({
+        inputs: [
+          val('2'), // GitHub scan
+          val('https://github.com/invalid/path/pull/1'), // rejected, re-prompts
+          val('octocat/demo'), // valid repo
+          val('v1.0.0'), // explicit ref
+          val('1'), // Start scan
+          val('7'), // Export JSON
+          val(exportPath),
+          val(''), // Pause after export
+          val('9'), // Return to main menu
+          val('3'), // View Scan History
+          val('1'), // Inspect saved GitHub scan
+          cancel(), // Back to History
+          cancel(), // Back to Main Menu
+          val('5'), // Exit
+        ],
+      });
+
+      const exitCode = await runCli(['--interactive'], {
+        cwd: repoDir,
+        historyDir,
+        interactiveTerminal: terminal,
+        githubAcquisition: {
+          fetch: fetchImpl,
+          tempBaseDir: workspaceBase,
+        },
+      });
+
+      expect(exitCode).toBe(EXIT_CODES.SUCCESS);
+      expect(terminal.output).toContain('Validating GitHub repository input');
+      expect(terminal.output).toContain('Resolving repository reference');
+      expect(terminal.output).toContain('Downloading repository archive');
+      expect(terminal.output).toContain('Inspecting archive safety and limits');
+      expect(terminal.output).toContain('Extracting repository snapshot');
+      expect(terminal.output).toContain('GitHub (octocat/demo | ref: v1.0.0');
+      expect(terminal.output).toContain('https://github.com/octocat/demo');
+      expect(terminal.output).toContain('Scan completed.');
+
+      const exported = JSON.parse(await readFile(exportPath, 'utf8')) as {
+        schemaVersion: string;
+        source: { kind: string; repository: string; requestedRef: string; resolvedCommit: string };
+      };
+      expect(exported.schemaVersion).toBe('1.1');
+      expect(exported.source).toEqual({
+        kind: 'github',
+        repository: 'octocat/demo',
+        repositoryUrl: 'https://github.com/octocat/demo',
+        requestedRef: 'v1.0.0',
+        resolvedCommit: sha,
+      });
+
+      const history = await listHistoryEntries({ storageDir: historyDir });
+      expect(history.entries).toHaveLength(1);
+      expect(history.entries[0]?.report.source).toEqual(exported.source);
+      expect(await readdir(workspaceBase)).toEqual([]);
     });
 
     it('normalizes Windows Explorer quoted pasted paths', () => {

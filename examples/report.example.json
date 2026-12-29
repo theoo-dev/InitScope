@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": {
     "name": "InitScope",
     "version": "0.0.0"
@@ -8,6 +8,9 @@
     "name": "acme-web-portal",
     "commit": "a1b2c3d",
     "branch": "main"
+  },
+  "source": {
+    "kind": "local"
   },
   "profiles": [
     "node",

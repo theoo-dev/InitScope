@@ -17,11 +17,44 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 10 — Canonical JSON and Terminal Reporting; Exit Codes:** `COMPLETE / MERGED`
 - **Phase 11 — Local Scan History:** `COMPLETE / MERGED`
 - **Phase 12 — Windows Integration Hardening and npm Alpha:** `COMPLETE / MERGED`
-- **Phase 13 — Interactive CLI and Unified Command Experience:** `IN PROGRESS`
+- **Phase 13 — Interactive CLI and Unified Command Experience:** `COMPLETE / MERGED`
+- **Phase 14 — Public GitHub Repository Acquisition and Report Provenance:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract, bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan [path]` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), and guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). Public GitHub repository scanning (Phase 14), the portable Windows executable and PowerShell bootstrapper (Phase 15), alpha release integrity/signing (Phase 16), history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract (`1.1` with backward-compatible `1.0` validation), bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`), and public GitHub repository acquisition with report provenance (`--repo`, `--ref`, `src/sources/`) are implemented. Public npm publication has **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`). The portable Windows executable and PowerShell bootstrapper (Phase 15), alpha release integrity/signing (Phase 16), private GitHub repositories, non-GitHub hosts, history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Public GitHub Repository Scanning & Report Provenance (Phase 14)
+
+Implemented under `src/sources/` with **zero new runtime dependencies** (built-in Node.js `fetch` with manual redirect enforcement and streaming `node:zlib` + POSIX USTAR/PAX tar validation/extraction). Both Raw CLI and Interactive Mode share the same acquisition and scanning pipeline (`acquireGitHubScanSource` → `runRepositoryScan` → `saveHistoryRecord` → `cleanup`).
+
+- **Public `github.com` scope only:** Supports `https://github.com/owner/repository`, `https://github.com/owner/repository.git`, and `owner/repository`. Private repositories, GitHub Enterprise hosts, GitLab, Bitbucket, SSH/HTTP/file URLs, embedded credentials, custom ports, query/fragment strings, pull-request/issue/release/subpath URLs, and arbitrary archive URLs are rejected with actionable errors.
+- **Immutable commit resolution:** Optional `--ref <branch|tag|commit>` (defaults to the repository's default branch) is resolved via the unauthenticated public GitHub REST API to a 40-character commit SHA **before** downloading. The `.tar.gz` archive is fetched strictly for that immutable SHA. `source.requestedRef` always records the exact reference requested; `project.branch` is populated only when verified as the default branch so tags and abbreviated commit SHAs are never mislabeled as branches.
+- **Network & rate limits:** Public GitHub scans require HTTPS access only to allowlisted hosts (`api.github.com` for API calls; `api.github.com` and `codeload.github.com` for archive downloads and redirects, max 3 hops). No GitHub token or GitHub CLI is required or sent. Unauthenticated GitHub API rate limits return `GITHUB_RATE_LIMITED` (exit `2`) with the reset timestamp when provided. Local scanning remains completely offline.
+- **Archive safety & resource limits:** All archives are inspected end-to-end **before** extraction and extracted with defense-in-depth checks into a fresh random temporary directory outside the target repository, history directory, and InitScope installation directory:
+  - Compressed download limit: `50 MiB` (checked via `Content-Length` and actual streamed bytes)
+  - Decompressed stream limit: `256 MiB` (defeats gzip bombs)
+  - Expanded regular-file limit: `200 MiB`
+  - Individual file limit: `10 MiB`
+  - Maximum entries: `20,000`
+  - Maximum relative path length / depth: `240` chars / `40` levels (on Windows without `LongPathsEnabled`, full extraction paths `>= 260` characters fail safely with `WORKSPACE_ERROR`)
+  - Rejects path traversal (`../`), absolute/drive/UNC/backslash paths, control characters, Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9`, `LPT0`–`LPT9`), symlinks, hardlinks, FIFOs/devices/unsupported types, duplicate paths (including repeated root directory), Windows case collisions (files and directories), nested/mixed extended headers, multiple top-level directories, root-level files, invalid checksums, truncated archives, and trailing garbage.
+  - Never executes `git clone`, Git commands, package managers, shells, or repository scripts.
+- **Temporary workspace cleanup:** Cleaned up in a `finally` lifecycle on success, download/extraction failure, scanner error, and Ctrl+C cancellation. Cleanup failures emit a concise warning without exposing sensitive absolute temporary paths.
+- **Report provenance & schema `1.1`:** Newly generated reports emit `schemaVersion: "1.1"` with a required `source` object (`{ "kind": "local" }` or `{ "kind": "github", "repository": "owner/repo", "repositoryUrl": "https://github.com/owner/repo", "requestedRef": "<ref>", "resolvedCommit": "<40-char-sha>" }`). Existing `schemaVersion: "1.0"` reports and history records (without `source`) remain valid and readable without rewriting. Local history stores stable GitHub repository identity instead of temporary extraction paths.
+- **Raw CLI examples:**
+
+  ```powershell
+  initscope scan --repo https://github.com/owner/project
+  initscope scan --repo owner/project --ref main
+  initscope scan --repo owner/project --ref v1.0.0 --format json
+  initscope scan --repo owner/project --fail-on warning --no-history
+  ```
+
+  Combining a positional local `[path]` with `--repo`, or passing `--ref` without `--repo`, is rejected with `INVALID_ARGUMENT` (exit `2`).
+
+- **Interactive Mode:** Selecting `[2] Scan a GitHub Repository` prompts for repository URL or `owner/repository` and optional reference (Enter uses the default branch), shows real acquisition and scan stages, supports Ctrl+C cancellation with cleanup, displays provenance on results and history screens, and allows JSON export.
+- **Optional live-repository smoke test:** Automated CI uses deterministic mocked GitHub responses and never depends on live GitHub availability. To manually smoke-test against a real public repository: `node .\dist\cli\bin.js scan --repo octocat/Hello-World --format json`.
 
 ## Interactive CLI and Unified Command Experience (Phase 13)
 
@@ -34,7 +67,7 @@ Implemented under `src/cli/interactive/` on top of the existing scanner, configu
   - Running `--interactive` in a non-TTY environment does **not** hang: it reports `Error [INTERACTIVE_NOT_AVAILABLE]` and exits `2`.
   - Combining `--interactive` with commands or other options (except `--help`/`--version`) fails with `INVALID_ARGUMENT` (exit `2`).
   - All existing direct Commander.js commands (`scan`, `history`, `config init`, `profiles list`), flags, JSON stdout cleanliness, and exit codes remain unchanged.
-- **Main menu:** `[1] Scan a Local Project`, `[2] Scan a GitHub Repository` (displays an explicit not-yet-available notice — remote scanning is planned for Phase 14), `[3] Scan History`, `[4] Help and Settings`, and `[5] Exit`.
+- **Main menu:** `[1] Scan a Local Project`, `[2] Scan a GitHub Repository` (wired in Phase 14 to public GitHub repository acquisition), `[3] Scan History`, `[4] Help and Settings`, and `[5] Exit`.
 - **Guided local scanning:** Offers the current working directory on Enter, strips matching outer quotes from pasted Windows paths, validates paths using `validateTargetDirectory`, lets users adjust profile (`auto`, `node`, `php`, `java`, `full-stack`, `library`, `generic` — never `containerized`), config mode (auto / explicit / `--no-config`, without creating config files), failure threshold (`error` / `warning`), and history saving.
 - **Real scan progress & cancellation:** Emits optional `ScanProgressEvent` transitions from `runRepositoryScan` across all 6 actual pipeline stages (`discover`, `fingerprint`, `parse`, `environment`, `cross_validation`, `report`, marking disabled checks `(skipped)`). Progress output is never emitted during Raw CLI JSON mode.
 - **Results, finding detail, export, and history:** Renders `report.summary` verbatim from the canonical `ScanReport`, groups findings by status with drill-down detail views (`ruleId`, `title`, `category`, `status`, `severity`, `file:line`, `confidence`, `message`, `evidence`, `recommendation`), exports canonical JSON via `exportJsonReportApplication` (preserving overwrite protection), and browses saved local history entries using `listHistoryEntries`.
@@ -383,7 +416,7 @@ Safe template files (`.env.example`, `.env.sample`, `.env.template`) are **not**
 
 ## Canonical Report Contract (Phase 2)
 
-- **Schema:** [schemas/report.schema.json](schemas/report.schema.json) — authored in **JSON Schema Draft 2020-12** with InitScope report `schemaVersion: "1.0"` (kept distinct from `tool.version` and `ruleSetVersion`).
+- **Schema:** [schemas/report.schema.json](schemas/report.schema.json) — authored in **JSON Schema Draft 2020-12** with InitScope report `schemaVersion: "1.1"` (backward-compatible validation for legacy `"1.0"` reports; kept distinct from `tool.version` and `ruleSetVersion`).
 - **Contract documentation:** [schemas/REPORT_CONTRACT.md](schemas/REPORT_CONTRACT.md) — status vs. severity distinction, strict unknown-property rejection (`additionalProperties: false`), deterministic ordering keys, duplicate identity policy, and privacy/path rules.
 - **Rule-ID conventions:** [schemas/RULE_ID_CONVENTIONS.md](schemas/RULE_ID_CONVENTIONS.md) — active namespaces (`FPR`, `ENV`, `DOC`, `RNT`, `CFG`) and reserved deferred namespace (`DKR` for FR-009).
 - **Example report:** [examples/report.example.json](examples/report.example.json) — valid canonical JSON report demonstrating all six finding statuses (`pass`, `warning`, `error`, `info`, `not_applicable`, `not_checked`), separated from severity (`error`, `warning`, `info`).

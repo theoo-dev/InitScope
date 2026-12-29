@@ -126,6 +126,22 @@ export function validateScanReport(input: unknown): ReportValidationResult {
     };
   }
 
+  if (
+    input.source?.kind === 'github' &&
+    input.source.repositoryUrl !== `https://github.com/${input.source.repository}`
+  ) {
+    return {
+      valid: false,
+      issues: [
+        {
+          path: '/source/repositoryUrl',
+          message: `must equal "https://github.com/${input.source.repository}"`,
+          keyword: 'sourceConsistency',
+        },
+      ],
+    };
+  }
+
   return {
     valid: true,
     report: input,

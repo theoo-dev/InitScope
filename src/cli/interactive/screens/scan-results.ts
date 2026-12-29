@@ -3,7 +3,12 @@ import type {
   ReportOutputFsAdapter,
   ThresholdEvaluationResult,
 } from '../../../core/reports/index.js';
-import { ANSI, formatWrappedField, wrapSegment } from '../../../core/reports/terminal-format.js';
+import {
+  ANSI,
+  formatReportSourceSummary,
+  formatWrappedField,
+  wrapSegment,
+} from '../../../core/reports/terminal-format.js';
 import { CliError } from '../../errors.js';
 import { exportJsonReportApplication } from '../../handlers.js';
 import {
@@ -31,6 +36,7 @@ export interface ScanResultsScreenOptions {
   readonly cwd: string;
   readonly threshold?: ThresholdEvaluationResult;
   readonly historyWarning?: string;
+  readonly cleanupWarning?: string;
   readonly reportOutputFs?: ReportOutputFsAdapter;
 }
 
@@ -231,6 +237,16 @@ export async function showScanResultsScreen(
 
     const headerLines = [
       ...formatWrappedField('Project', projectDetails.join(' | '), '  ', width, labelStyle),
+      ...formatWrappedField(
+        'Source',
+        formatReportSourceSummary(report.source),
+        '  ',
+        width,
+        labelStyle,
+      ),
+      ...(report.source?.kind === 'github'
+        ? formatWrappedField('Repository', report.source.repositoryUrl, '  ', width, labelStyle)
+        : []),
       ...formatWrappedField('Profiles', report.profiles.join(', '), '  ', width, labelStyle),
       ...formatWrappedField('Timestamp', report.timestamp, '  ', width, labelStyle),
     ];
@@ -247,6 +263,9 @@ export async function showScanResultsScreen(
 
     if (options.historyWarning !== undefined) {
       terminal.write(renderNotice(terminal, 'warning', `History: ${options.historyWarning}`));
+    }
+    if (options.cleanupWarning !== undefined) {
+      terminal.write(renderNotice(terminal, 'warning', `Cleanup: ${options.cleanupWarning}`));
     }
 
     // Consume canonical `report.summary` verbatim — never recalculate counters.

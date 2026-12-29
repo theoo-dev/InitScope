@@ -263,7 +263,8 @@ describe('writeJsonReportFile', () => {
     await writeFile(sentinel, 'untouched', 'utf8');
     const json = serializeScanReport(makeReport([]));
     expect(JSON.parse(json)).toMatchObject({
-      schemaVersion: '1.0',
+      schemaVersion: '1.1',
+      source: { kind: 'local' },
       ruleSetVersion: RULE_SET_VERSION,
     });
     expect(await readFile(sentinel, 'utf8')).toBe('untouched');
