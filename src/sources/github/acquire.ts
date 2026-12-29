@@ -6,7 +6,7 @@ import {
   type WorkspaceCleanupResult,
 } from '../types.js';
 import { assertNotAborted } from './abort.js';
-import { extractTarGzArchive, inspectTarGzArchive } from './archive.js';
+import { extractInspectedTarGzArchive, inspectTarGzArchive } from './archive.js';
 import { downloadGitHubArchive, resolveGitHubReference } from './client.js';
 import { parseGitHubRef, parseGitHubRepositoryInput } from './input.js';
 import { createTemporaryWorkspace, type TemporaryWorkspace } from './workspace.js';
@@ -78,7 +78,7 @@ export async function acquireGitHubScanSource(
 
     assertNotAborted(signal);
     emit('extract_archive', 'Extracting repository snapshot', 'started');
-    const extracted = await extractTarGzArchive(
+    const extracted = await extractInspectedTarGzArchive(
       workspace.archivePath,
       workspace.extractRootDir,
       limits,

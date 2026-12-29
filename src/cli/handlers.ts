@@ -335,20 +335,22 @@ export const defaultCliHandlers: CliHandlers = {
     const stderr = context?.stderr ?? ((chunk: string) => process.stderr.write(chunk));
     const cwd = context?.cwd ?? process.cwd();
 
+    const emitCleanupWarning =
+      context?.onCleanupWarning ??
+      context?.githubAcquisition?.onCleanupWarning ??
+      ((warning: string) => {
+        stderr(`Warning: ${warning}\n`);
+      });
+
     const { scanResult, historyWarning, cleanupWarning } = await executeScanApplication(request, {
       ...context,
-      onCleanupWarning:
-        context?.onCleanupWarning ??
-        context?.githubAcquisition?.onCleanupWarning ??
-        ((warning: string) => {
-          stderr(`Warning: ${warning}\n`);
-        }),
+      onCleanupWarning: emitCleanupWarning,
     });
     if (historyWarning !== undefined) {
       stderr(`Warning: ${historyWarning}\n`);
     }
     if (cleanupWarning !== undefined) {
-      stderr(`Warning: ${cleanupWarning}\n`);
+      emitCleanupWarning(cleanupWarning);
     }
 
     if (request.options.format === 'json') {

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -219,6 +219,141 @@ describe('safe tar.gz archive inspection and extraction', () => {
           { name: '././@LongLink', typeFlag: 'L', content: '' },
         ]),
       },
+      {
+        name: 'global-pax-path-override',
+        expectedCode: 'ARCHIVE_SECURITY_VIOLATION',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('path', 'repo/override.txt'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+          { name: 'repo/file.txt', typeFlag: '0', content: 'data' },
+        ]),
+      },
+      {
+        name: 'global-pax-size-override',
+        expectedCode: 'ARCHIVE_SECURITY_VIOLATION',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('size', '4'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+          { name: 'repo/file.txt', typeFlag: '0', content: 'data' },
+        ]),
+      },
+      {
+        name: 'global-pax-linkpath-override',
+        expectedCode: 'ARCHIVE_SECURITY_VIOLATION',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('linkpath', '/etc/passwd'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-disallowed-key',
+        expectedCode: 'ARCHIVE_SECURITY_VIOLATION',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('mtime', '1700000000'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-control-char-comment',
+        expectedCode: 'ARCHIVE_SECURITY_VIOLATION',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('comment', 'abc\u0000def'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-multiple-records',
+        expectedCode: 'ARCHIVE_INVALID',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: Buffer.concat([
+              buildPaxRecord('comment', '0123456789abcdef0123456789abcdef01234567'),
+              buildPaxRecord('path', 'repo/override.txt'),
+            ]),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-empty',
+        expectedCode: 'ARCHIVE_INVALID',
+        data: buildTarGzBuffer([
+          { name: 'pax_global_header', typeFlag: 'g', content: '' },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-malformed',
+        expectedCode: 'ARCHIVE_INVALID',
+        data: buildTarGzBuffer([
+          { name: 'pax_global_header', typeFlag: 'g', content: 'not-valid-pax' },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-duplicate',
+        expectedCode: 'ARCHIVE_INVALID',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('comment', '0123456789abcdef0123456789abcdef01234567'),
+          },
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('comment', '0123456789abcdef0123456789abcdef01234567'),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
+      {
+        name: 'global-pax-mid-archive',
+        expectedCode: 'ARCHIVE_INVALID',
+        data: buildTarGzBuffer([
+          { name: 'repo/', typeFlag: '5' },
+          { name: 'repo/a.txt', typeFlag: '0', content: 'ok' },
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('comment', '0123456789abcdef0123456789abcdef01234567'),
+          },
+        ]),
+      },
+      {
+        name: 'global-pax-oversized',
+        expectedCode: 'ARCHIVE_LIMIT_EXCEEDED',
+        data: buildTarGzBuffer([
+          {
+            name: 'pax_global_header',
+            typeFlag: 'g',
+            content: buildPaxRecord('comment', 'a'.repeat(1200)),
+          },
+          { name: 'repo/', typeFlag: '5' },
+        ]),
+      },
     ];
 
     for (const tc of cases) {
@@ -230,6 +365,9 @@ describe('safe tar.gz archive inspection and extraction', () => {
       await expect(extractTarGzArchive(archive, caseExtractDir), tc.name).rejects.toMatchObject({
         code: tc.expectedCode,
       });
+      if (tc.name.startsWith('global-pax-')) {
+        expect(existsSync(caseExtractDir), `${tc.name} created extract dir`).toBe(false);
+      }
       expect(existsSync(outsideDir), `${tc.name} wrote outside`).toBe(false);
     }
 
@@ -240,7 +378,7 @@ describe('safe tar.gz archive inspection and extraction', () => {
     await expect(extractTarGzArchive(corrupt, corruptExtractDir)).rejects.toMatchObject({
       code: 'ARCHIVE_INVALID',
     });
-    expect(await readdir(corruptExtractDir)).toEqual([]);
+    expect(existsSync(corruptExtractDir)).toBe(false);
   });
 
   it('enforces expanded size, individual file size, entry count, path length, and decompressed stream limits', async () => {

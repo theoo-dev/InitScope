@@ -10,6 +10,7 @@ import { DEFAULT_ARCHIVE_LIMITS, type ArchiveSafetyLimits } from '../types.js';
 import { assertNotAborted, writeAllToHandle } from './abort.js';
 
 const TAR_BLOCK_SIZE = 512;
+const MAX_GLOBAL_PAX_HEADER_BYTES = 1024;
 const MAX_PAX_HEADER_BYTES = 64 * 1024;
 const MAX_GNU_LONGNAME_BYTES = 4 * 1024;
 const MAX_EXTENDED_HEADER_COUNT = 50_000;
@@ -274,15 +275,19 @@ function parseTarSize(field: Buffer): number {
   return parsed;
 }
 
+interface ParsedPaxRecord {
+  readonly key: string;
+  readonly value: string;
+}
+
 interface ParsedPaxHeaders {
   readonly path?: string;
   readonly size?: number;
 }
 
-function parsePaxHeader(payload: Buffer): ParsedPaxHeaders {
+function parsePaxRecords(payload: Buffer): ParsedPaxRecord[] {
+  const records: ParsedPaxRecord[] = [];
   let offset = 0;
-  let paxPath: string | undefined;
-  let paxSize: number | undefined;
 
   while (offset < payload.byteLength) {
     const spaceIndex = payload.indexOf(0x20, offset);
@@ -322,8 +327,21 @@ function parsePaxHeader(payload: Buffer): ParsedPaxHeaders {
       );
     }
 
-    const key = body.slice(0, equalsIndex);
-    const value = body.slice(equalsIndex + 1);
+    records.push({
+      key: body.slice(0, equalsIndex),
+      value: body.slice(equalsIndex + 1),
+    });
+    offset = recordEnd;
+  }
+
+  return records;
+}
+
+function parsePaxHeader(payload: Buffer): ParsedPaxHeaders {
+  let paxPath: string | undefined;
+  let paxSize: number | undefined;
+
+  for (const { key, value } of parsePaxRecords(payload)) {
     if (key === 'path') {
       paxPath = value;
     } else if (key === 'size') {
@@ -342,14 +360,46 @@ function parsePaxHeader(payload: Buffer): ParsedPaxHeaders {
       }
       paxSize = parsedSize;
     }
-
-    offset = recordEnd;
   }
 
   return {
     ...(paxPath !== undefined ? { path: paxPath } : {}),
     ...(paxSize !== undefined ? { size: paxSize } : {}),
   };
+}
+
+/**
+ * Validates global PAX headers (`typeFlag === 'g'`). Real GitHub/`git archive`
+ * tarballs emit a single leading `pax_global_header` containing only a
+ * `comment=<commit-sha>` record. Any override or unknown key (such as `path`,
+ * `size`, `linkpath`, or `mtime`) is rejected so global metadata can never
+ * silently affect subsequent archive entries.
+ */
+function parseGlobalPaxHeader(payload: Buffer): void {
+  const records = parsePaxRecords(payload);
+  if (records.length === 0) {
+    throw new SourceAcquisitionError('ARCHIVE_INVALID', 'Archive global PAX header is empty.');
+  }
+  if (records.length > 1) {
+    throw new SourceAcquisitionError(
+      'ARCHIVE_INVALID',
+      'Archive global PAX header contains multiple records.',
+    );
+  }
+
+  const record = records[0];
+  if (record === undefined || record.key !== 'comment') {
+    throw new SourceAcquisitionError(
+      'ARCHIVE_SECURITY_VIOLATION',
+      'Archive global PAX header contains a disallowed metadata key. Only a single "comment" metadata record is permitted.',
+    );
+  }
+  if (CONTROL_CHAR_PATTERN.test(record.value)) {
+    throw new SourceAcquisitionError(
+      'ARCHIVE_SECURITY_VIOLATION',
+      'Archive global PAX comment header contains disallowed control characters.',
+    );
+  }
 }
 
 function validatePathSegments(segments: readonly string[], rawPath: string): void {
@@ -687,6 +737,7 @@ async function processTarGzArchive(
   let fileCount = 0;
   let directoryCount = 0;
   let expandedBytes = 0;
+  let sawGlobalPaxHeader = false;
   let pendingPax: ParsedPaxHeaders | undefined;
   let pendingLongName: string | undefined;
 
@@ -752,16 +803,34 @@ async function processTarGzArchive(
         }
 
         if (typeFlag === 0x67) {
-          if (headerSize > MAX_PAX_HEADER_BYTES) {
+          if (sawGlobalPaxHeader) {
             throw new SourceAcquisitionError(
-              'ARCHIVE_LIMIT_EXCEEDED',
-              'Archive PAX global header exceeds allowed size.',
+              'ARCHIVE_INVALID',
+              'Archive contains duplicate global PAX headers.',
             );
           }
-          if (headerSize > 0) {
-            await reader.readExact(headerSize, 'PAX global header');
-            await consumePadding(headerSize, 'PAX global header');
+          if (tracker.rootDirectory !== undefined) {
+            throw new SourceAcquisitionError(
+              'ARCHIVE_INVALID',
+              'Archive global PAX header must appear before repository entries.',
+            );
           }
+          if (headerSize === 0) {
+            throw new SourceAcquisitionError(
+              'ARCHIVE_INVALID',
+              'Archive global PAX header cannot be empty.',
+            );
+          }
+          if (headerSize > MAX_GLOBAL_PAX_HEADER_BYTES) {
+            throw new SourceAcquisitionError(
+              'ARCHIVE_LIMIT_EXCEEDED',
+              `Archive global PAX header exceeds allowed size (${MAX_GLOBAL_PAX_HEADER_BYTES} bytes).`,
+            );
+          }
+          const payload = await reader.readExact(headerSize, 'PAX global header');
+          await consumePadding(headerSize, 'PAX global header');
+          parseGlobalPaxHeader(payload);
+          sawGlobalPaxHeader = true;
           continue;
         }
 
@@ -1010,11 +1079,11 @@ export async function inspectTarGzArchive(
 }
 
 /**
- * Safely extracts a `.tar.gz` repository archive into an isolated directory
- * using defense-in-depth validation, no-symlink ancestor verification, and
- * exclusive file creation (`O_CREAT | O_EXCL`).
+ * Internal extraction entry point for callers within `src/sources/github/` that
+ * have already run `inspectTarGzArchive` on the same archive file.
+ * Not re-exported from the public package barrel.
  */
-export async function extractTarGzArchive(
+export async function extractInspectedTarGzArchive(
   archivePath: string,
   extractRootDir: string,
   limits: ArchiveSafetyLimits = DEFAULT_ARCHIVE_LIMITS,
@@ -1037,4 +1106,20 @@ export async function extractTarGzArchive(
     ...summary,
     extractedRootPath: canonicalExtractRoot,
   };
+}
+
+/**
+ * Safely extracts a `.tar.gz` repository archive into an isolated directory
+ * using end-to-end pre-inspection, defense-in-depth validation, no-symlink
+ * ancestor verification, and exclusive file creation (`O_CREAT | O_EXCL`).
+ */
+export async function extractTarGzArchive(
+  archivePath: string,
+  extractRootDir: string,
+  limits: ArchiveSafetyLimits = DEFAULT_ARCHIVE_LIMITS,
+  signal?: AbortSignal,
+): Promise<ArchiveExtractionResult> {
+  // Pre-inspect end-to-end so invalid archives never leave partial extracted files.
+  await inspectTarGzArchive(archivePath, limits, signal);
+  return extractInspectedTarGzArchive(archivePath, extractRootDir, limits, signal);
 }

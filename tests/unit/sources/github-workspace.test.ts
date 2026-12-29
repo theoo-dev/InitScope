@@ -10,7 +10,7 @@ import {
   createTemporaryWorkspace,
   type GitHubFetchLike,
 } from '../../../src/sources/index.js';
-import { buildTarGzBuffer } from '../../helpers/tar-utils.js';
+import { buildPaxRecord, buildTarGzBuffer } from '../../helpers/tar-utils.js';
 
 const COMMIT_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
 
@@ -140,6 +140,40 @@ describe('temporary GitHub workspace isolation and cleanup', () => {
         },
       ),
     ).rejects.toBeInstanceOf(ScanCancelledError);
+    expect(await readdir(workspaceBase)).toEqual([]);
+
+    // Global PAX header with path override is rejected and workspace is cleaned up
+    const globalPaxOverrideFetch: GitHubFetchLike = async (url) => {
+      if (url.endsWith('/demo')) {
+        return new Response(
+          JSON.stringify({ full_name: 'octocat/demo', default_branch: 'main', private: false }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/commits/')) {
+        return new Response(JSON.stringify({ sha: COMMIT_SHA }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const globalPaxTar = buildTarGzBuffer([
+        {
+          name: 'pax_global_header',
+          typeFlag: 'g',
+          content: buildPaxRecord('path', 'repo/override.txt'),
+        },
+        { name: 'repo/', typeFlag: '5' },
+        { name: 'repo/file.txt', typeFlag: '0', content: 'data' },
+      ]);
+      return new Response(new Uint8Array(globalPaxTar), { status: 200 });
+    };
+
+    await expect(
+      acquireGitHubScanSource(
+        { repository: 'octocat/demo' },
+        { fetch: globalPaxOverrideFetch, tempBaseDir: workspaceBase, historyDir },
+      ),
+    ).rejects.toMatchObject({ code: 'ARCHIVE_SECURITY_VIOLATION' });
     expect(await readdir(workspaceBase)).toEqual([]);
   });
 });

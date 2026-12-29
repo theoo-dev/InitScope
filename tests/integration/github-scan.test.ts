@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { executeScanApplication } from '../../src/cli/handlers.js';
+import { defaultCliHandlers, executeScanApplication } from '../../src/cli/handlers.js';
+import * as sourcesModule from '../../src/sources/index.js';
 import {
   createScanReport,
   listHistoryEntries,
@@ -181,5 +182,105 @@ describe('GitHub scan integration and provenance backward compatibility', () => 
         },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('delivers cleanup warnings through a custom onCleanupWarning callback without duplicate direct stderr output', async () => {
+    await writeFile(
+      path.join(localRepoDir, 'package.json'),
+      JSON.stringify({ name: 'cleanup-demo' }),
+      'utf8',
+    );
+
+    const warningText =
+      'Unable to remove temporary GitHub workspace completely. Some temporary files may remain in your OS temp directory.';
+    const spy = vi.spyOn(sourcesModule, 'acquireGitHubScanSource').mockResolvedValue({
+      kind: 'github',
+      localScanRoot: localRepoDir,
+      provenance: {
+        kind: 'github',
+        repository: 'octocat/cleanup-demo',
+        repositoryUrl: 'https://github.com/octocat/cleanup-demo',
+        requestedRef: 'main',
+        resolvedCommit: COMMIT_SHA,
+      },
+      repositoryIdentity: {
+        name: 'cleanup-demo',
+        remoteUrl: 'https://github.com/octocat/cleanup-demo',
+        commit: COMMIT_SHA,
+        branch: 'main',
+      },
+      projectMetadata: {
+        name: 'cleanup-demo',
+        commit: COMMIT_SHA,
+        branch: 'main',
+      },
+      ownsTemporaryWorkspace: true,
+      cleanup: async () => ({ cleaned: false, warning: warningText }),
+    });
+
+    try {
+      // Custom callback on success path: receives warning once; stderr stays empty.
+      const callbackWarnings: string[] = [];
+      let customStderr = '';
+      let customStdout = '';
+      const customExit = await defaultCliHandlers.scan(
+        {
+          github: { repository: 'octocat/cleanup-demo' },
+          options: {
+            profile: 'auto',
+            format: 'json',
+            noConfig: true,
+            noHistory: true,
+            failOn: 'error',
+          },
+        },
+        {
+          cwd: tempRoot,
+          version: '0.0.0',
+          stdout: (chunk) => {
+            customStdout += chunk;
+          },
+          stderr: (chunk) => {
+            customStderr += chunk;
+          },
+          onCleanupWarning: (warning) => {
+            callbackWarnings.push(warning);
+          },
+        },
+      );
+      expect(customExit).toBe(0);
+      expect(callbackWarnings).toEqual([warningText]);
+      expect(customStderr).toBe('');
+      expect(JSON.parse(customStdout)).toMatchObject({
+        source: { kind: 'github', repository: 'octocat/cleanup-demo' },
+      });
+
+      // Default behavior without callback: stderr receives warning exactly once.
+      let defaultStderr = '';
+      const defaultExit = await defaultCliHandlers.scan(
+        {
+          github: { repository: 'octocat/cleanup-demo' },
+          options: {
+            profile: 'auto',
+            format: 'json',
+            noConfig: true,
+            noHistory: true,
+            failOn: 'error',
+          },
+        },
+        {
+          cwd: tempRoot,
+          version: '0.0.0',
+          stdout: () => {},
+          stderr: (chunk) => {
+            defaultStderr += chunk;
+          },
+        },
+      );
+      expect(defaultExit).toBe(0);
+      expect(defaultStderr).toBe(`Warning: ${warningText}\n`);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
