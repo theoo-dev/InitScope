@@ -33,6 +33,22 @@ function isPrintableSequence(seq: string): boolean {
   return true;
 }
 
+function stripControlChars(segment: string): string {
+  const withoutOscAndAnsi = segment
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -/]*[@-~]|\u001b[@-Z\\-_]/g, '');
+  let result = '';
+  for (const ch of withoutOscAndAnsi) {
+    const code = ch.codePointAt(0);
+    if (code !== undefined && code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) {
+      result += ch;
+    }
+  }
+  return result;
+}
+
 function appendWrapped(lines: string[], text: string, indent: string, width: number): void {
   const avail = Math.max(10, width - indent.length);
   for (const wrapped of wrapSegment(text, avail)) {
@@ -272,6 +288,13 @@ export function createNodeInteractiveTerminal(
           return;
         }
 
+        const textToInsert = str ?? sequence;
+
+        // Ignore other control/meta key combinations (including meta+return '\x1b\r', meta+enter '\x1b\n', ctrl+return).
+        if (key?.ctrl === true || key?.meta === true) {
+          return;
+        }
+
         if (
           key?.name === 'return' ||
           key?.name === 'enter' ||
@@ -290,22 +313,40 @@ export function createNodeInteractiveTerminal(
           return;
         }
 
-        // Ignore other control/meta key combinations.
-        if (key?.ctrl === true || key?.meta === true) {
+        // Handle multi-character paste chunks containing line breaks without concatenating lines.
+        if (
+          textToInsert.length > 1 &&
+          (textToInsert.includes('\r') || textToInsert.includes('\n'))
+        ) {
+          const cleanedSegments = textToInsert.split(/\r\n|\r|\n/).map(stripControlChars);
+          if (cleanedSegments.slice(1).some((part) => part.trim().length > 0)) {
+            finish(
+              {
+                kind: 'value',
+                value: `${bufferChars.join('')}${cleanedSegments.join('\n')}`,
+              },
+              true,
+            );
+            return;
+          }
+          const firstSegment = cleanedSegments[0] ?? '';
+          if (firstSegment.length > 0) {
+            bufferChars.push(...Array.from(firstSegment));
+            write(firstSegment);
+          }
+          finish({ kind: 'value', value: bufferChars.join('') }, true);
           return;
         }
 
-        const textToInsert = str ?? sequence;
         if (textToInsert.length === 0) {
           return;
         }
 
-        // Support Windows PowerShell multi-character paste chunks safely (strip CR/LF).
-        const cleaned = textToInsert.replace(/[\r\n]/g, '');
-        if (isPrintableSequence(cleaned)) {
-          const chars = Array.from(cleaned);
+        // Support single-line Windows PowerShell multi-character paste chunks safely.
+        if (isPrintableSequence(textToInsert)) {
+          const chars = Array.from(textToInsert);
           bufferChars.push(...chars);
-          write(cleaned);
+          write(textToInsert);
         }
       };
 

@@ -1,5 +1,5 @@
 import {
-  normalizePastedPath,
+  parsePastedPathInput,
   promptFailOnSelection,
   promptMenuChoice,
   promptProfileSelection,
@@ -15,7 +15,6 @@ import {
 import type {
   InteractiveConfigMode,
   InteractiveScanSettings,
-  InteractiveSessionPreferences,
   InteractiveTerminal,
 } from '../types.js';
 
@@ -36,18 +35,9 @@ function formatConfigModeLabel(mode: InteractiveConfigMode, explicitPath?: strin
 
 export async function showScanConfigurationScreen(
   terminal: InteractiveTerminal,
-  targetPath: string,
-  preferences: InteractiveSessionPreferences,
+  initialSettings: InteractiveScanSettings,
 ): Promise<ScanConfigurationResult> {
-  const settings: InteractiveScanSettings = {
-    targetPath,
-    profile: preferences.profile,
-    profileOverridden: preferences.profileOverridden,
-    configMode: 'auto',
-    failOn: preferences.failOn,
-    failOnOverridden: preferences.failOnOverridden,
-    noHistory: preferences.noHistory,
-  };
+  const settings: InteractiveScanSettings = { ...initialSettings };
 
   while (true) {
     terminal.write(renderBanner(terminal, 'Scan Configuration'));
@@ -157,8 +147,16 @@ export async function showScanConfigurationScreen(
             return { kind: 'interrupt' };
           }
           if (pathInput.kind === 'value') {
-            const normalized = normalizePastedPath(pathInput.value);
-            if (normalized.length === 0 || normalized.includes('\0')) {
+            const parsed = parsePastedPathInput(pathInput.value);
+            if (parsed.isMultiline) {
+              terminal.write(
+                renderNotice(
+                  terminal,
+                  'warning',
+                  'Multiline input is not allowed for a configuration file path. Keeping previous setting.',
+                ),
+              );
+            } else if (parsed.normalized.length === 0 || parsed.normalized.includes('\0')) {
               terminal.write(
                 renderNotice(
                   terminal,
@@ -168,7 +166,7 @@ export async function showScanConfigurationScreen(
               );
             } else {
               settings.configMode = 'explicit';
-              settings.explicitConfigPath = normalized;
+              settings.explicitConfigPath = parsed.normalized;
             }
           }
         } else if (cfgChoice.choice === 3) {

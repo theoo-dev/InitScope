@@ -45,14 +45,18 @@ async function runLocalScanFlow(
       return 'main_menu';
     }
 
-    let currentSettings: InteractiveSessionPreferences = preferences;
+    let currentSettings: InteractiveScanSettings = {
+      targetPath: projectChoice.targetPath,
+      profile: preferences.profile,
+      profileOverridden: preferences.profileOverridden,
+      configMode: 'auto',
+      failOn: preferences.failOn,
+      failOnOverridden: preferences.failOnOverridden,
+      noHistory: preferences.noHistory,
+    };
 
     while (true) {
-      const configChoice = await showScanConfigurationScreen(
-        terminal,
-        projectChoice.targetPath,
-        currentSettings,
-      );
+      const configChoice = await showScanConfigurationScreen(terminal, currentSettings);
       if (configChoice.kind === 'interrupt') {
         return 'interrupt';
       }
@@ -140,14 +144,9 @@ async function runLocalScanFlow(
         if (pause === 'cancel') {
           return 'main_menu';
         }
-        // Preserve chosen settings when returning to Scan Configuration after a scan error.
-        currentSettings = {
-          profile: settings.profile,
-          profileOverridden: settings.profileOverridden,
-          failOn: settings.failOn,
-          failOnOverridden: settings.failOnOverridden,
-          noHistory: settings.noHistory,
-        };
+        // Preserve the complete scan configuration (including configMode and explicitConfigPath)
+        // when returning to Scan Configuration after a scan error.
+        currentSettings = { ...settings };
         continue;
       } finally {
         disposeInterrupt();

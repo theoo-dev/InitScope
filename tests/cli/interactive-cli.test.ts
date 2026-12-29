@@ -483,18 +483,23 @@ describe('Interactive CLI and unified command experience', () => {
       expect(terminal.cleanupCalls).toBe(1);
     });
 
-    it('returns to Scan Configuration (preserving chosen settings) after a scan error', async () => {
+    it('returns to Scan Configuration preserving complete settings (including explicit config mode and path, and disabled mode) after scan errors', async () => {
       const terminal = new ScriptedTerminal({
         inputs: [
           val('1'), // Local scan
           val(repoDir), // Valid dir
+          val('2'), // Select Profile
+          val('2'), // node
+          val('4'), // Failure Threshold
+          val('2'), // warning
+          val('5'), // Toggle History Off
           val('3'), // Config mode
           val('2'), // Explicit config path
           val('missing.config.json'),
           val('1'), // Start scan -> fails CONFIG_NOT_FOUND
           val(''), // Enter -> return to Scan Configuration
           val('3'), // Config mode
-          val('1'), // Switch back to Auto-discover
+          val('3'), // Disable configuration discovery (--no-config)
           val('1'), // Start scan -> succeeds
           val('9'), // Main Menu
           val('5'), // Exit
@@ -508,8 +513,96 @@ describe('Interactive CLI and unified command experience', () => {
       });
 
       expect(exitCode).toBe(EXIT_CODES.SUCCESS);
-      expect(terminal.output).toContain('adjust scan configuration');
-      expect(terminal.output).toContain('Scan completed.');
+      const afterError = terminal.output.slice(
+        terminal.output.indexOf('adjust scan configuration'),
+      );
+      expect(afterError).toContain('Profile: node (CLI override)');
+      expect(afterError).toContain('Config: Explicit (missing.config.json)');
+      expect(afterError).toContain('Fail on: warning (CLI override)');
+      expect(afterError).toContain('History: Off');
+      expect(afterError).toContain('Config: Disabled (--no-config)');
+      expect(afterError).toContain('Scan completed.');
+      expect((await listHistoryEntries({ storageDir: historyDir })).entries).toHaveLength(0);
+    });
+
+    it('preserves disabled config mode after a scan error triggered by an inaccessible root', async () => {
+      let failOnce = true;
+      const failOnceAccessFs: DiscoveryFsAdapter = {
+        ...defaultDiscoveryFs,
+        access: async (targetPath, mode) => {
+          if (failOnce && targetPath.toLowerCase() === repoDir.toLowerCase()) {
+            failOnce = false;
+            const err = new Error('temporary access denied') as NodeJS.ErrnoException;
+            err.code = 'EACCES';
+            throw err;
+          }
+          return defaultDiscoveryFs.access(targetPath, mode);
+        },
+      };
+
+      const terminal = new ScriptedTerminal({
+        inputs: [
+          val('1'), // Local scan
+          val(repoDir), // Valid dir
+          val('3'), // Config mode
+          val('3'), // Disable config (--no-config)
+          val('1'), // Start scan -> fails with INACCESSIBLE_PATH
+          val(''), // Enter -> return to Scan Configuration
+          val('1'), // Start scan -> succeeds
+          val('9'), // Main Menu
+          val('5'), // Exit
+        ],
+      });
+
+      const exitCode = await runCli(['--interactive'], {
+        cwd: tempRoot,
+        historyDir,
+        fs: failOnceAccessFs,
+        interactiveTerminal: terminal,
+      });
+
+      expect(exitCode).toBe(EXIT_CODES.SUCCESS);
+      const afterError = terminal.output.slice(
+        terminal.output.indexOf('adjust scan configuration'),
+      );
+      expect(afterError).toContain('Config: Disabled (--no-config)');
+      expect(afterError).toContain('Scan completed.');
+    });
+
+    it('rejects multiline pasted input safely across local project, explicit config, and JSON export prompts without concatenating paths', async () => {
+      const exportTarget = path.join(tempRoot, 'single-line-export.json');
+      const terminal = new ScriptedTerminal({
+        inputs: [
+          val('1'), // Local scan
+          val(`${repoDir}\n${tempRoot}`), // Multiline project path -> rejected
+          val(repoDir), // Valid single-line path
+          val('3'), // Config mode
+          val('2'), // Explicit config path
+          val('a.json\r\nb.json'), // Multiline config path -> rejected, keeps auto
+          val('1'), // Start scan
+          val('7'), // Export Report (JSON)
+          val(`${exportTarget}\n${path.join(tempRoot, 'extra.json')}`), // Multiline export -> rejected
+          val(''), // Pause after export error
+          val('9'), // Main Menu
+          val('5'), // Exit
+        ],
+      });
+
+      const exitCode = await runCli(['--interactive'], {
+        cwd: tempRoot,
+        historyDir,
+        interactiveTerminal: terminal,
+      });
+
+      expect(exitCode).toBe(EXIT_CODES.SUCCESS);
+      const flatOutput = terminal.output.replace(/\s+/g, ' ');
+      expect(flatOutput).toContain('Multiline input is not allowed for a project directory path.');
+      expect(flatOutput).toContain(
+        'Multiline input is not allowed for a configuration file path. Keeping previous setting.',
+      );
+      expect(flatOutput).toContain('Multiline input is not allowed for a report output path.');
+      expect(terminal.output).toContain('Config: Auto-discover root initscope.config.json');
+      expect(existsSync(exportTarget)).toBe(false);
     });
 
     it('aborts an active scan mid-discovery on Ctrl+C, skips saving history, restores listener/terminal, and exits 130', async () => {

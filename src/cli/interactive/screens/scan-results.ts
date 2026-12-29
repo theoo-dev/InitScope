@@ -6,7 +6,12 @@ import type {
 import { ANSI, formatWrappedField, wrapSegment } from '../../../core/reports/terminal-format.js';
 import { CliError } from '../../errors.js';
 import { exportJsonReportApplication } from '../../handlers.js';
-import { normalizePastedPath, promptMenuChoice, promptPause, promptTextInput } from '../prompts.js';
+import {
+  parsePastedPathInput,
+  promptMenuChoice,
+  promptPause,
+  promptTextInput,
+} from '../prompts.js';
 import {
   renderBanner,
   renderDivider,
@@ -154,7 +159,21 @@ async function handleExportReport(
     return 'back';
   }
 
-  const outputPath = normalizePastedPath(input.value);
+  const parsed = parsePastedPathInput(input.value);
+  if (parsed.isMultiline) {
+    terminal.write(
+      renderNotice(
+        terminal,
+        'error',
+        'Multiline input is not allowed for a report output path.',
+        'Provide a single destination path such as .\\report.json.',
+      ),
+    );
+    const pause = await promptPause(terminal);
+    return pause === 'interrupt' ? 'interrupt' : 'back';
+  }
+
+  const outputPath = parsed.normalized;
   if (outputPath.length === 0 || outputPath.includes('\0')) {
     terminal.write(
       renderNotice(

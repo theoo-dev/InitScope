@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 
 import { createNodeInteractiveTerminal } from '../../../src/cli/interactive/terminal.js';
+import { parsePastedPathInput } from '../../../src/cli/interactive/prompts.js';
 
 interface MockTtyStream extends PassThrough {
   isTTY: boolean;
@@ -154,5 +155,101 @@ describe('createNodeInteractiveTerminal', () => {
     dispose();
     expect(process.listenerCount('SIGINT')).toBe(beforeCount);
     terminal.cleanup();
+  });
+
+  it('preserves line breaks for multiline paste chunks without concatenating lines', async () => {
+    const { stream, rawModeCalls } = createMockTtyStream();
+    const terminal = createNodeInteractiveTerminal({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      stdout: () => {},
+      isTTY: true,
+      env: {},
+    });
+
+    const promise = terminal.readLine('Path: ');
+    stream.emit('keypress', 'C:\\RepoA\r\nC:\\RepoB', { sequence: 'C:\\RepoA\r\nC:\\RepoB' });
+
+    expect(await promise).toEqual({ kind: 'value', value: 'C:\\RepoA\nC:\\RepoB' });
+    expect(rawModeCalls).toEqual([true, false]);
+    terminal.cleanup();
+  });
+
+  it('submits single-line paste chunks ending with a newline without concatenation', async () => {
+    const { stream, rawModeCalls } = createMockTtyStream();
+    const terminal = createNodeInteractiveTerminal({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      stdout: () => {},
+      isTTY: true,
+      env: {},
+    });
+
+    const promise = terminal.readLine('Path: ');
+    stream.emit('keypress', 'C:\\RepoA\r\n', { sequence: 'C:\\RepoA\r\n' });
+
+    expect(await promise).toEqual({ kind: 'value', value: 'C:\\RepoA' });
+    expect(rawModeCalls).toEqual([true, false]);
+    terminal.cleanup();
+  });
+
+  it('sanitizes ANSI/control sequences in multiline paste chunks, preserves prefix and newlines, and ignores meta+return', async () => {
+    const { stream } = createMockTtyStream();
+    const terminal = createNodeInteractiveTerminal({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      stdout: () => {},
+      isTTY: true,
+      env: {},
+    });
+
+    const promise = terminal.readLine('Path: ');
+    stream.write('pre-');
+    // Real readline meta+return, meta+enter, and ctrl+return must NOT prematurely submit the prompt
+    stream.write('\u001b\r');
+    stream.write('\u001b\n');
+    stream.emit('keypress', undefined, { ctrl: true, name: 'return', sequence: '\r' });
+    stream.emit(
+      'keypress',
+      '\u001b]0;title\u0007\u001b[31mC:\\RepoA\u0007\u009b32m\r\nC:\\RepoB\u001b[0m',
+      {
+        sequence: '\u001b]0;title\u0007\u001b[31mC:\\RepoA\u0007\u009b32m\r\nC:\\RepoB\u001b[0m',
+      },
+    );
+
+    expect(await promise).toEqual({ kind: 'value', value: 'pre-C:\\RepoA\nC:\\RepoB' });
+    terminal.cleanup();
+  });
+});
+
+describe('parsePastedPathInput', () => {
+  it('rejects multiline input (including bare CR and quoted multiline) and handles trailing newlines', () => {
+    expect(parsePastedPathInput('C:\\RepoA\nC:\\RepoB')).toEqual({
+      normalized: '',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: true,
+    });
+    expect(parsePastedPathInput('a\r\nb')).toEqual({
+      normalized: '',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: true,
+    });
+    expect(parsePastedPathInput('a\rb')).toEqual({
+      normalized: '',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: true,
+    });
+    expect(parsePastedPathInput('"a\nb"')).toEqual({
+      normalized: '',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: true,
+    });
+    expect(parsePastedPathInput('C:\\RepoA\r\n')).toEqual({
+      normalized: 'C:\\RepoA',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: false,
+    });
+    expect(parsePastedPathInput('""\r\n')).toEqual({
+      normalized: '',
+      isExplicitlyEmptyQuoted: true,
+      isMultiline: false,
+    });
   });
 });

@@ -41,6 +41,19 @@ export async function showLocalProjectScreen(
     }
 
     const parsed = parsePastedPathInput(input.value);
+    if (parsed.isMultiline) {
+      terminal.write(
+        renderNotice(
+          terminal,
+          'error',
+          'Multiline input is not allowed for a project directory path.',
+          'Paste or enter a single directory path on one line.',
+        ),
+      );
+      terminal.write('\n');
+      continue;
+    }
+
     const candidate = parsed.isExplicitlyEmptyQuoted
       ? ''
       : parsed.normalized.length === 0

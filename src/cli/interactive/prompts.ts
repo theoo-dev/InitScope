@@ -19,6 +19,7 @@ export interface PromptMenuChoiceOptions {
 export interface PastedPathParseResult {
   readonly normalized: string;
   readonly isExplicitlyEmptyQuoted: boolean;
+  readonly isMultiline: boolean;
 }
 
 export type SelectionResult<T> =
@@ -29,23 +30,33 @@ export type SelectionResult<T> =
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
 
 /**
- * Parses a pasted directory or file path by trimming surrounding whitespace,
+ * Parses a pasted directory or file path by normalizing line endings, trimming
+ * surrounding whitespace, rejecting multiline input (without concatenating lines),
  * stripping matching outer double quotes (as produced by Windows Explorer
  * "Copy as path"), and distinguishing explicitly empty quotes (`""`) from
  * blank Enter input.
  */
 export function parsePastedPathInput(raw: string): PastedPathParseResult {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/\r\n?/g, '\n').trim();
+  if (trimmed.includes('\n')) {
+    return {
+      normalized: '',
+      isExplicitlyEmptyQuoted: false,
+      isMultiline: true,
+    };
+  }
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
     const inner = trimmed.slice(1, -1).trim();
     return {
       normalized: inner,
       isExplicitlyEmptyQuoted: inner.length === 0,
+      isMultiline: false,
     };
   }
   return {
     normalized: trimmed,
     isExplicitlyEmptyQuoted: false,
+    isMultiline: false,
   };
 }
 
