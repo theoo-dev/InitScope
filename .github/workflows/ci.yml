@@ -45,3 +45,9 @@ jobs:
 
       - name: Full test suite
         run: npm test
+
+      - name: Validate npm package contents (dry-run)
+        run: npm pack --dry-run --ignore-scripts
+
+      - name: Package tarball, install, and Windows shim verification
+        run: npm run test:package

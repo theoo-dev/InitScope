@@ -8,3 +8,4 @@ Thumbs.db
 npm-debug.log*
 docs/
 AGENTS.md
+*.tgz
