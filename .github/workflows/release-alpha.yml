@@ -259,15 +259,8 @@ jobs:
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
         shell: pwsh
         run: |
-          $viewOutput = gh release view "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" 2>&1
-          $viewExit = $LASTEXITCODE
-          if ($viewExit -eq 0) {
-            throw "A GitHub Release already exists for tag $env:RELEASE_TAG. Refusing to overwrite."
-          }
-          $viewText = ($viewOutput | Out-String)
-          if ($viewText -notmatch 'release not found|Not Found|HTTP 404') {
-            throw "Unable to verify whether release $env:RELEASE_TAG already exists (exit $viewExit): $viewText"
-          }
+          node packaging/check-release-tag-availability.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create draft alpha prerelease
         env:
