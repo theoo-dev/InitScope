@@ -16,10 +16,11 @@
 param(
     [Parameter()]
     [string]$CacheRoot = $(if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        Join-Path $env:LOCALAPPDATA 'InitScope'
-    } else {
-        Join-Path ([System.IO.Path]::GetTempPath()) 'InitScope'
-    }),
+            Join-Path $env:LOCALAPPDATA 'InitScope'
+        }
+        else {
+            Join-Path ([System.IO.Path]::GetTempPath()) 'InitScope'
+        }),
 
     [Parameter()]
     [string]$ReleasesApiUrl = 'https://api.github.com/repos/theoo-dev/InitScope/releases?per_page=30',
@@ -77,15 +78,22 @@ param(
     # Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 (.NET Framework 4.x).
     try {
         [System.Net.ServicePointManager]::SecurityProtocol =
-            [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-    } catch {
+        [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    }
+    catch {
         Write-Verbose "Could not update ServicePointManager.SecurityProtocol: $($_.Exception.Message)"
     }
 
     # Production trusted release-manifest signing public keys (keyId -> @{ n = '<base64url>'; e = '<base64url>' }).
     # Intentionally empty until the project owner generates the protected signing key and pins its public JWK.
     # The launcher fails closed when no active trusted verification key is configured.
-    $TrustedReleaseKeys = @{}
+    $TrustedReleaseKeys = @{
+        'v0.1.0-alpha' = @{
+            n = '7d2lxwkDwHPr7bjLLi2MjTOiVnIC3tgsrR9RfDFVtXisCQuFTnm4kc_eG0K6Dsg-S9cpQPLxsfgVfPJDoZPbCm6Z691MuFNooIxxl41DuwJ_hfTJIedQAyfrENsvklnUDYDTdgGfYAnlreVWbdzRhTGbKUkL-nk4hDmKNCUtcoqP-tqkJX5yzsj9kJyRM7yUC7CsYXnYv4DBxAxGgc1E3gcMLZ04bs18G8_KSwuJNG34kpN9EsHcKoBVd-oylxbU88JZoKtXDLr3PhCqYP5VogyfNiEfxu2ECzwPYB-xB5OuhpYzNz_82aNuIkLWhn4oIQmC6ZyBJ20z6fFvQhJNS_aiYqz1_xr0xUEkKbtkrqGBtYIrQik4qdcPvAP4wZQq7ngMpPh3Bk59ZIa1MGFX4ya6JZpbTViVEUub-hm6JKa5isOMg2Pm0NO7P5it3vHXAvlEb40gg0WoZyRWUCHbuzosYbFn1tjNzLl4Bw3r_r1RsvDzIreQzzY-Z9rpNRoigndmMaouiUe2GP4iFQ1hSsbxcrr-PbXmimQtOWc_UYhrWS7b0P_ii6zm2q96X-w_2JQzSLV4t25UrvQrrAWDaw8bbO3VrqdEG4vBCf4KisyjVKlvIDmTHK6POyXpQIfr__zKgSjXeY3HzO-a7eWdm4r2gMc4b0QxvHbpYx6n2pE'
+            e = 'AQAB'
+        }
+    }
+
 
     # Explicitly revoked release signing key IDs. Keys listed here are always rejected even if cached.
     $RevokedReleaseKeyIds = @()
@@ -164,7 +172,8 @@ param(
                 }
             }
             $revoked = @($LauncherTestRevokedKeyIds)
-        } elseif ($hasSingleTestKey) {
+        }
+        elseif ($hasSingleTestKey) {
             if ([string]::IsNullOrWhiteSpace($LauncherTestModulus) -or
                 [string]::IsNullOrWhiteSpace($LauncherTestExponent)) {
                 throw 'Both TestPublicKeyModulusBase64Url and TestPublicKeyExponentBase64Url must be supplied together.'
@@ -178,7 +187,8 @@ param(
                 Exponent = (ConvertFrom-Base64Url -Value $LauncherTestExponent)
             }
             $revoked = @($LauncherTestRevokedKeyIds)
-        } else {
+        }
+        else {
             foreach ($keyId in $TrustedReleaseKeys.Keys) {
                 $entry = $TrustedReleaseKeys[$keyId]
                 $rawKeys[[string]$keyId] = @{
@@ -295,7 +305,8 @@ param(
             $response = $null
             try {
                 $response = [System.Net.HttpWebResponse]$request.GetResponse()
-            } catch [System.Net.WebException] {
+            }
+            catch [System.Net.WebException] {
                 if ($null -ne $_.Exception.Response) {
                     $errorResponse = [System.Net.HttpWebResponse]$_.Exception.Response
                     try {
@@ -305,7 +316,8 @@ param(
                             continue
                         }
                         throw "HTTP request failed with status $statusCode for $($currentUri.Host)."
-                    } finally {
+                    }
+                    finally {
                         $errorResponse.Close()
                     }
                 }
@@ -332,24 +344,29 @@ param(
                         $fileStream = [System.IO.File]::Open($DestinationPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
                         try {
                             return Read-BoundedHttpStream -SourceStream $stream -TargetStream $fileStream -MaxBytes $MaxBytes -Label 'Downloaded file'
-                        } finally {
+                        }
+                        finally {
                             $fileStream.Dispose()
                         }
-                    } else {
+                    }
+                    else {
                         $memoryStream = New-Object System.IO.MemoryStream
                         try {
                             $null = Read-BoundedHttpStream -SourceStream $stream -TargetStream $memoryStream -MaxBytes $MaxBytes -Label 'Remote response'
-                            return ,$memoryStream.ToArray()
-                        } finally {
+                            return , $memoryStream.ToArray()
+                        }
+                        finally {
                             $memoryStream.Dispose()
                         }
                     }
-                } finally {
+                }
+                finally {
                     if ($null -ne $stream) {
                         $stream.Dispose()
                     }
                 }
-            } finally {
+            }
+            finally {
                 if ($null -ne $response) {
                     $response.Close()
                 }
@@ -413,7 +430,8 @@ param(
 
         try {
             $signatureBytes = [System.Convert]::FromBase64String($SignatureBase64.Trim())
-        } catch {
+        }
+        catch {
             return $null
         }
 
@@ -432,7 +450,8 @@ param(
                 # and RSA.Create() on PowerShell 7.x (.NET Core / .NET 8+).
                 if ($PSVersionTable.PSEdition -eq 'Core') {
                     $rsa = [System.Security.Cryptography.RSA]::Create()
-                } else {
+                }
+                else {
                     $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
                 }
                 $rsa.ImportParameters($rsaParams)
@@ -445,7 +464,8 @@ param(
                 if ($valid) {
                     return [string]$keyId
                 }
-            } finally {
+            }
+            finally {
                 if ($null -ne $rsa) {
                     $rsa.Dispose()
                 }
@@ -462,7 +482,8 @@ param(
         try {
             $hashBytes = $sha.ComputeHash($Stream)
             return ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
-        } finally {
+        }
+        finally {
             $sha.Dispose()
         }
     }
@@ -473,7 +494,8 @@ param(
         $stream = [System.IO.File]::OpenRead($FilePath)
         try {
             return Get-StreamSha256Hex -Stream $stream
-        } finally {
+        }
+        finally {
             $stream.Dispose()
         }
     }
@@ -564,7 +586,8 @@ param(
             if ($artifactProps -ccontains 'entryRelativePath') {
                 throw 'Executable artifact manifest must not specify entryRelativePath.'
             }
-        } elseif ($kind -ceq 'zip') {
+        }
+        elseif ($kind -ceq 'zip') {
             if (-not $filename.EndsWith('.zip', [System.StringComparison]::Ordinal)) {
                 throw "ZIP artifact filename must end with .zip: $filename"
             }
@@ -578,7 +601,8 @@ param(
             if ($entryRel -cnotmatch $EntryRelativePathPattern -or $entryRel.Contains('..') -or $entryRel.Contains('\') -or $entryRel.StartsWith('/', [System.StringComparison]::Ordinal)) {
                 throw "Invalid entryRelativePath in release manifest: $entryRel"
             }
-        } else {
+        }
+        else {
             throw "Unsupported artifact kind in release manifest: $kind"
         }
 
@@ -700,14 +724,17 @@ param(
                             }
                             $outStream.Write($buffer, 0, $read)
                         }
-                    } finally {
+                    }
+                    finally {
                         $outStream.Dispose()
                     }
-                } finally {
+                }
+                finally {
                     $entryStream.Dispose()
                 }
             }
-        } finally {
+        }
+        finally {
             $archive.Dispose()
         }
     }
@@ -744,7 +771,8 @@ param(
                 $expectedStream = $entry.Open()
                 try {
                     $expectedHash = Get-StreamSha256Hex -Stream $expectedStream
-                } finally {
+                }
+                finally {
                     $expectedStream.Dispose()
                 }
                 $actualHash = Get-FileSha256Hex -FilePath $targetPath
@@ -753,9 +781,11 @@ param(
                 }
             }
             return $true
-        } catch {
+        }
+        catch {
             return $false
-        } finally {
+        }
+        finally {
             $archive.Dispose()
         }
     }
@@ -830,7 +860,8 @@ param(
                 Commit       = [string]$manifest.commit
                 SigningKeyId = $matchedKeyId
             }
-        } catch {
+        }
+        catch {
             return $null
         }
     }
@@ -907,9 +938,11 @@ param(
                 $assetName = [string]$asset.name
                 if ($assetName -ceq $ManifestAssetName) {
                     $manifestAsset = $asset
-                } elseif ($assetName -ceq $SignatureAssetName) {
+                }
+                elseif ($assetName -ceq $SignatureAssetName) {
                     $sigAsset = $asset
-                } elseif ($assetName -cmatch $ArtifactFilenamePattern) {
+                }
+                elseif ($assetName -cmatch $ArtifactFilenamePattern) {
                     $artifactAssets += $asset
                 }
             }
@@ -943,7 +976,8 @@ param(
         while ($true) {
             try {
                 return [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-            } catch [System.IO.IOException] {
+            }
+            catch [System.IO.IOException] {
                 if ([DateTime]::UtcNow -ge $deadline) {
                     throw "Timed out waiting for release cache lock: $LockPath"
                 }
@@ -1051,7 +1085,8 @@ param(
                 [System.IO.Directory]::Move($versionDir, $quarantineDir)
                 try {
                     Remove-Item -LiteralPath $quarantineDir -Recurse -Force -ErrorAction Stop
-                } catch {
+                }
+                catch {
                     Write-Verbose "Best-effort quarantine cleanup failed for ${version}: $($_.Exception.Message)"
                 }
             }
@@ -1062,11 +1097,13 @@ param(
                 throw "Post-install verification failed for cached version $version."
             }
             return $installed
-        } finally {
+        }
+        finally {
             if (Test-Path -LiteralPath $stagingDir -PathType Container) {
                 try {
                     Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction Stop
-                } catch {
+                }
+                catch {
                     Write-Verbose "Best-effort staging cleanup failed for ${version}: $($_.Exception.Message)"
                 }
             }
@@ -1108,7 +1145,8 @@ param(
             }
             Write-Host "Downloading InitScope $($latest.Version)..."
             return Install-VerifiedRelease -ReleaseInfo $latest -CacheRootPath $CacheRootPath -KeySet $KeySet
-        } catch {
+        }
+        catch {
             $reason = $_.Exception.Message
             if ($null -ne $cached) {
                 Write-Host "Notice: Unable to obtain or verify a newer release ($reason). Using verified cached version $($cached.Version)."
@@ -1153,7 +1191,8 @@ param(
 
         if ($Release.Kind -ceq 'zip') {
             & $Release.RuntimeExe $Release.EntryPath '--interactive'
-        } else {
+        }
+        else {
             & $Release.RuntimeExe '--interactive'
         }
         return $LASTEXITCODE
@@ -1193,7 +1232,8 @@ param(
             }
             if ($state.Kind -ceq 'zip') {
                 & $state.RuntimeExe $state.EntryPath @args
-            } else {
+            }
+            else {
                 & $state.RuntimeExe @args
             }
         }
@@ -1236,15 +1276,16 @@ param(
     $selectedOption = ''
     if (-not [string]::IsNullOrWhiteSpace($LauncherMode)) {
         switch ($LauncherMode.Trim().ToLowerInvariant()) {
-            '1'           { $selectedOption = '1' }
+            '1' { $selectedOption = '1' }
             'interactive' { $selectedOption = '1' }
-            '2'           { $selectedOption = '2' }
-            'raw'         { $selectedOption = '2' }
-            '3'           { $selectedOption = '3' }
-            'exit'        { $selectedOption = '3' }
-            default       { throw "Invalid -Mode value '$LauncherMode'. Expected: interactive, raw, or exit." }
+            '2' { $selectedOption = '2' }
+            'raw' { $selectedOption = '2' }
+            '3' { $selectedOption = '3' }
+            'exit' { $selectedOption = '3' }
+            default { throw "Invalid -Mode value '$LauncherMode'. Expected: interactive, raw, or exit." }
         }
-    } else {
+    }
+    else {
         $selectedOption = Show-ModeSelector
     }
 
@@ -1258,7 +1299,8 @@ param(
             $registered = Register-InitScopeRawCliSession -Release $selectedRelease -AllowOverwrite $LauncherForceRegister
             if ($registered) {
                 $global:LASTEXITCODE = 0
-            } else {
+            }
+            else {
                 $global:LASTEXITCODE = 1
             }
             return
