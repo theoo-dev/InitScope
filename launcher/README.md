@@ -19,11 +19,11 @@ Once Phase 16 establishes the official GitHub Releases source and protected rele
 irm https://<official-initscope-release-source>/launcher.ps1 | iex
 ```
 
-> **Note:** No production release URL or production signing key is published in Phase 15. `launcher/launcher.ps1` intentionally ships with `$ProductionManifestPublicKey = $null` and refuses to execute unverified artifacts until Phase 16 pins the official production public key.
+> **Note:** No production release URL or production signing key is published yet. `launcher/launcher.ps1` ships with `$TrustedReleaseKeys = @{}` and `$RevokedReleaseKeyIds = @()` and refuses to execute unverified artifacts until the project owner configures and pins the official production public key (see [../packaging/RELEASE_INTEGRITY.md](../packaging/RELEASE_INTEGRITY.md)).
 
 ## Trust Boundary and Manual Alternative
 
-`irm <official-launcher-url> | iex` executes the downloaded PowerShell script **before** the script can verify itself. The portable application's manifest signature authenticates the downloaded application artifact — it does **not** authenticate the already-executed bootstrapper script.
+`irm <official-launcher-url> | iex` executes the downloaded PowerShell script **before** the script can verify itself. The portable application's signed manifest and GitHub Artifact Attestation authenticate the downloaded application artifact — they do **not** authenticate the already-executed bootstrapper script.
 
 For environments or users who prefer to review the script before running it:
 
@@ -32,6 +32,16 @@ For environments or users who prefer to review the script before running it:
 3. Run it directly from your local download path in accordance with your organization's existing PowerShell policy.
 
 Do **not** disable or bypass enterprise execution policies or endpoint security controls to run InitScope.
+
+## Key Rotation, Revocation & Troubleshooting
+
+- **Active keyset & verification order:** The launcher downloads `release-manifest.json` and `release-manifest.json.sig`, verifies the raw manifest bytes against active (non-revoked) keys in `$TrustedReleaseKeys` **before** parsing JSON, validates `signingKeyId` matches the verifying key and all metadata (`version`, `channel`, `platform`, `arch`, `commit`, `artifact`), downloads the artifact, verifies exact byte size and SHA-256, extracts safely, and re-verifies every extracted file against the cached ZIP on every cached/offline launch.
+- **Failed updates:** If a newer release fails download or verification, a previously cached version remains usable as long as its signing key has not been revoked.
+- **Revoked keys:** Any release signed by a key ID in `$RevokedReleaseKeyIds` is rejected immediately on both remote download and cached/offline launches.
+- **Common errors:**
+  - `Release manifest verification public key is not configured`: expected until the owner pins a production key in `$TrustedReleaseKeys`.
+  - `All configured trusted release signing keys are revoked`: update to a current `launcher.ps1` containing the replacement trusted key.
+  - `No verified cached InitScope release is available`: reconnect to the network (or verify cache integrity) so a verified release can be acquired.
 
 ## Modes and Ctrl+C Behavior
 
@@ -60,7 +70,7 @@ Automated tests (`tests/launcher/launcher.test.ts` + `tests/helpers/conpty-ctrlc
 6. Press **Ctrl+C** at the idle PowerShell prompt and confirm normal PowerShell prompt behavior is unchanged (the session does not close).
 7. Run `initscope-unload` and confirm `Get-Command initscope -ErrorAction SilentlyContinue` returns nothing.
 
-## Phase 15 vs Phase 16 Signing Boundary
+## Signing Boundary & Release Integrity Runbook
 
-- **Phase 15 (current):** Implements full RSA-SHA256 manifest verification, schema validation, SHA-256 artifact verification, safe ZIP extraction, atomic cache installation, concurrency locking, and offline fallback. Automated tests use ephemeral per-test RSA-2048 keypairs injected via `-TestPublicKeyModulusBase64Url` and `-TestPublicKeyExponentBase64Url`. No production private or public key is committed.
-- **Phase 16 (future):** Establishes the protected production signing key, GitHub Releases publishing workflow, pinned production public key in `launcher.ps1`, GitHub Artifact Attestations, and end-to-end alpha acceptance.
+- **Automated tests** use ephemeral per-test RSA-2048 keypairs injected via explicit test-only parameters (`-TestPublicKeyModulusBase64Url` / `-TestPublicKeyExponentBase64Url` / `-TestPublicKeyId`, `-TestTrustedKeysJson`, `-TestRevokedKeyIds`, `-AllowLoopbackForTesting`). No production private or public key is committed.
+- **Production release setup, key rotation, revocation, attestation verification, and owner clean-VM acceptance:** see [../packaging/RELEASE_INTEGRITY.md](../packaging/RELEASE_INTEGRITY.md).

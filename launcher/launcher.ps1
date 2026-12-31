@@ -33,12 +33,21 @@ param(
     [Parameter()]
     [switch]$OfflineOnly,
 
-    # Phase 15 test-only parameters. Production trust key pinning is established in Phase 16.
+    # Phase 15/16 test-only parameters. Production trust key pinning is performed by the owner.
     [Parameter()]
     [string]$TestPublicKeyModulusBase64Url = '',
 
     [Parameter()]
     [string]$TestPublicKeyExponentBase64Url = '',
+
+    [Parameter()]
+    [string]$TestPublicKeyId = 'test-alpha-key-1',
+
+    [Parameter()]
+    [string]$TestTrustedKeysJson = '',
+
+    [Parameter()]
+    [string[]]$TestRevokedKeyIds = @(),
 
     [Parameter()]
     [switch]$AllowLoopbackForTesting
@@ -56,6 +65,9 @@ param(
         [bool]$LauncherOfflineOnly,
         [string]$LauncherTestModulus,
         [string]$LauncherTestExponent,
+        [string]$LauncherTestKeyId,
+        [string]$LauncherTestTrustedKeysJson,
+        [string[]]$LauncherTestRevokedKeyIds,
         [bool]$LauncherAllowLoopback
     )
 
@@ -70,10 +82,13 @@ param(
         Write-Verbose "Could not update ServicePointManager.SecurityProtocol: $($_.Exception.Message)"
     }
 
-    # Production manifest verification public key (RSAParameters JWK base64url modulus/exponent).
-    # Intentionally $null in Phase 15; Phase 16 establishes the official protected signing key.
-    # The launcher fails closed when no verification public key is configured.
-    $ProductionManifestPublicKey = $null
+    # Production trusted release-manifest signing public keys (keyId -> @{ n = '<base64url>'; e = '<base64url>' }).
+    # Intentionally empty until the project owner generates the protected signing key and pins its public JWK.
+    # The launcher fails closed when no active trusted verification key is configured.
+    $TrustedReleaseKeys = @{}
+
+    # Explicitly revoked release signing key IDs. Keys listed here are always rejected even if cached.
+    $RevokedReleaseKeyIds = @()
 
     $AllowedHttpsHosts = @(
         'api.github.com',
@@ -81,11 +96,12 @@ param(
         'objects.githubusercontent.com',
         'release-assets.githubusercontent.com'
     )
-    $AlphaVersionPattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha(?:\.(0|[1-9]\d*))?$'
-    $CommitShaPattern = '^[0-9a-f]{40}$'
-    $Sha256Pattern = '^[0-9a-f]{64}$'
-    $ArtifactFilenamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|zip)$'
-    $EntryRelativePathPattern = '^[A-Za-z0-9][A-Za-z0-9._/-]*\.(?:exe|cjs)$'
+    $AlphaVersionPattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha(?:\.(0|[1-9]\d*))?\z'
+    $CommitShaPattern = '^(?:[0-9a-f]{40}|[0-9a-f]{64})\z'
+    $Sha256Pattern = '^[0-9a-f]{64}\z'
+    $KeyIdPattern = '^[a-z0-9][a-z0-9._-]{1,63}\z'
+    $ArtifactFilenamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|zip)\z'
+    $EntryRelativePathPattern = '^[A-Za-z0-9][A-Za-z0-9._/-]*\.(?:exe|cjs)\z'
     $ManifestAssetName = 'release-manifest.json'
     $SignatureAssetName = 'release-manifest.json.sig'
     $RuntimeNodeRelPath = 'runtime/node.exe'
@@ -110,29 +126,90 @@ param(
         return [System.Convert]::FromBase64String($normalized)
     }
 
-    function Get-ManifestVerificationKey {
-        if (-not [string]::IsNullOrWhiteSpace($LauncherTestModulus) -or
-            -not [string]::IsNullOrWhiteSpace($LauncherTestExponent)) {
+    function Get-ActiveVerificationKeySet {
+        $rawKeys = @{}
+        $revoked = @()
+        $source = 'production-pinned'
+
+        $hasSingleTestKey = (
+            -not [string]::IsNullOrWhiteSpace($LauncherTestModulus) -or
+            -not [string]::IsNullOrWhiteSpace($LauncherTestExponent)
+        )
+        $hasMultiTestKeys = -not [string]::IsNullOrWhiteSpace($LauncherTestTrustedKeysJson)
+
+        if ($hasSingleTestKey -and $hasMultiTestKeys) {
+            throw 'Specify either TestPublicKeyModulus/Exponent or TestTrustedKeysJson, not both.'
+        }
+
+        if ($hasMultiTestKeys) {
+            $source = 'test-override'
+            $parsedMap = $LauncherTestTrustedKeysJson | ConvertFrom-Json
+            if ($null -eq $parsedMap) {
+                throw 'TestTrustedKeysJson must be a non-empty JSON object.'
+            }
+            foreach ($prop in $parsedMap.PSObject.Properties) {
+                $keyId = [string]$prop.Name
+                if ($keyId -cnotmatch $KeyIdPattern) {
+                    throw "Invalid key ID in TestTrustedKeysJson: $keyId"
+                }
+                $entry = $prop.Value
+                if ($null -eq $entry -or
+                    [string]::IsNullOrWhiteSpace([string]$entry.n) -or
+                    [string]::IsNullOrWhiteSpace([string]$entry.e)) {
+                    throw "Invalid JWK entry for key ID '$keyId' in TestTrustedKeysJson."
+                }
+                $rawKeys[$keyId] = @{
+                    Modulus  = (ConvertFrom-Base64Url -Value ([string]$entry.n))
+                    Exponent = (ConvertFrom-Base64Url -Value ([string]$entry.e))
+                }
+            }
+            $revoked = @($LauncherTestRevokedKeyIds)
+        } elseif ($hasSingleTestKey) {
             if ([string]::IsNullOrWhiteSpace($LauncherTestModulus) -or
                 [string]::IsNullOrWhiteSpace($LauncherTestExponent)) {
                 throw 'Both TestPublicKeyModulusBase64Url and TestPublicKeyExponentBase64Url must be supplied together.'
             }
-            return @{
+            if ($LauncherTestKeyId -cnotmatch $KeyIdPattern) {
+                throw "Invalid TestPublicKeyId: $LauncherTestKeyId"
+            }
+            $source = 'test-override'
+            $rawKeys[$LauncherTestKeyId] = @{
                 Modulus  = (ConvertFrom-Base64Url -Value $LauncherTestModulus)
                 Exponent = (ConvertFrom-Base64Url -Value $LauncherTestExponent)
-                Source   = 'test-override'
             }
+            $revoked = @($LauncherTestRevokedKeyIds)
+        } else {
+            foreach ($keyId in $TrustedReleaseKeys.Keys) {
+                $entry = $TrustedReleaseKeys[$keyId]
+                $rawKeys[[string]$keyId] = @{
+                    Modulus  = (ConvertFrom-Base64Url -Value ([string]$entry.n))
+                    Exponent = (ConvertFrom-Base64Url -Value ([string]$entry.e))
+                }
+            }
+            $revoked = @($RevokedReleaseKeyIds)
         }
 
-        if ($null -ne $ProductionManifestPublicKey) {
-            return @{
-                Modulus  = (ConvertFrom-Base64Url -Value $ProductionManifestPublicKey.n)
-                Exponent = (ConvertFrom-Base64Url -Value $ProductionManifestPublicKey.e)
-                Source   = 'production-pinned'
-            }
+        if ($rawKeys.Count -eq 0) {
+            throw 'Release manifest verification public key is not configured. Configure and pin the official signing public key before launching release artifacts.'
         }
 
-        throw 'Release manifest verification public key is not configured. Phase 16 establishes the official signing key; refusing to launch unverified release artifacts.'
+        $activeKeys = @{}
+        foreach ($keyId in $rawKeys.Keys) {
+            if ($revoked -ccontains $keyId) {
+                continue
+            }
+            $activeKeys[$keyId] = $rawKeys[$keyId]
+        }
+
+        if ($activeKeys.Count -eq 0) {
+            throw 'All configured trusted release signing keys are revoked; refusing to launch release artifacts.'
+        }
+
+        return @{
+            ActiveKeys    = $activeKeys
+            RevokedKeyIds = $revoked
+            Source        = $source
+        }
     }
 
     function Test-AllowedUri {
@@ -262,7 +339,7 @@ param(
                         $memoryStream = New-Object System.IO.MemoryStream
                         try {
                             $null = Read-BoundedHttpStream -SourceStream $stream -TargetStream $memoryStream -MaxBytes $MaxBytes -Label 'Remote response'
-                            return $memoryStream.ToArray()
+                            return ,$memoryStream.ToArray()
                         } finally {
                             $memoryStream.Dispose()
                         }
@@ -323,48 +400,59 @@ param(
         return 0
     }
 
-    function Test-ManifestSignature {
+    function Find-MatchingSigningKeyId {
         param(
             [Parameter(Mandatory = $true)][byte[]]$ManifestBytes,
             [Parameter(Mandatory = $true)][string]$SignatureBase64,
-            [Parameter(Mandatory = $true)][hashtable]$VerificationKey
+            [Parameter(Mandatory = $true)][hashtable]$KeySet
         )
 
         if ([string]::IsNullOrWhiteSpace($SignatureBase64)) {
-            return $false
+            return $null
         }
 
         try {
             $signatureBytes = [System.Convert]::FromBase64String($SignatureBase64.Trim())
         } catch {
-            return $false
+            return $null
         }
 
-        $rsaParams = New-Object System.Security.Cryptography.RSAParameters
-        $rsaParams.Modulus = $VerificationKey.Modulus
-        $rsaParams.Exponent = $VerificationKey.Exponent
-
-        $rsa = $null
-        try {
-            # Use RSACryptoServiceProvider on Windows PowerShell 5.1 (.NET Framework)
-            # and RSA.Create() on PowerShell 7.x (.NET Core / .NET 8+).
-            if ($PSVersionTable.PSEdition -eq 'Core') {
-                $rsa = [System.Security.Cryptography.RSA]::Create()
-            } else {
-                $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+        foreach ($keyId in $KeySet.ActiveKeys.Keys) {
+            if ($KeySet.RevokedKeyIds -ccontains $keyId) {
+                continue
             }
-            $rsa.ImportParameters($rsaParams)
-            return $rsa.VerifyData(
-                $ManifestBytes,
-                $signatureBytes,
-                [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
-            )
-        } finally {
-            if ($null -ne $rsa) {
-                $rsa.Dispose()
+            $keyEntry = $KeySet.ActiveKeys[$keyId]
+            $rsaParams = New-Object System.Security.Cryptography.RSAParameters
+            $rsaParams.Modulus = $keyEntry.Modulus
+            $rsaParams.Exponent = $keyEntry.Exponent
+
+            $rsa = $null
+            try {
+                # Use RSACryptoServiceProvider on Windows PowerShell 5.1 (.NET Framework)
+                # and RSA.Create() on PowerShell 7.x (.NET Core / .NET 8+).
+                if ($PSVersionTable.PSEdition -eq 'Core') {
+                    $rsa = [System.Security.Cryptography.RSA]::Create()
+                } else {
+                    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+                }
+                $rsa.ImportParameters($rsaParams)
+                $valid = $rsa.VerifyData(
+                    $ManifestBytes,
+                    $signatureBytes,
+                    [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                    [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+                )
+                if ($valid) {
+                    return [string]$keyId
+                }
+            } finally {
+                if ($null -ne $rsa) {
+                    $rsa.Dispose()
+                }
             }
         }
+
+        return $null
     }
 
     function Get-StreamSha256Hex {
@@ -393,39 +481,51 @@ param(
     function Assert-ValidReleaseManifest {
         param(
             [Parameter(Mandatory = $true)]$Manifest,
-            [Parameter(Mandatory = $true)][string]$ExpectedVersion
+            [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+            [Parameter(Mandatory = $true)][string]$ExpectedKeyId,
+            [Parameter()][AllowEmptyCollection()][string[]]$RevokedKeyIds = @()
         )
 
-        $requiredTop = @('schemaVersion', 'version', 'channel', 'commit', 'platform', 'arch', 'artifact')
+        $requiredTop = @('schemaVersion', 'version', 'channel', 'commit', 'platform', 'arch', 'signingKeyId', 'artifact')
         $propNames = @($Manifest.PSObject.Properties | ForEach-Object { $_.Name })
         foreach ($name in $requiredTop) {
-            if ($propNames -notcontains $name) {
+            if ($propNames -cnotcontains $name) {
                 throw "Release manifest is missing required property: $name"
             }
         }
         foreach ($name in $propNames) {
-            if ($requiredTop -notcontains $name) {
+            if ($requiredTop -cnotcontains $name) {
                 throw "Release manifest contains unexpected property: $name"
             }
         }
 
-        if ([string]$Manifest.schemaVersion -cne '1.0') {
+        if (-not ($Manifest.schemaVersion -is [string]) -or $Manifest.schemaVersion -cne '1.0') {
             throw "Unsupported release manifest schemaVersion: $($Manifest.schemaVersion)"
         }
-        if ([string]$Manifest.channel -cne 'alpha') {
+        if (-not ($Manifest.channel -is [string]) -or $Manifest.channel -cne 'alpha') {
             throw "Unsupported release channel in manifest: $($Manifest.channel)"
         }
-        if ([string]$Manifest.platform -cne 'win32' -or [string]$Manifest.arch -cne 'x64') {
+        if (-not ($Manifest.platform -is [string]) -or $Manifest.platform -cne 'win32' -or
+            -not ($Manifest.arch -is [string]) -or $Manifest.arch -cne 'x64') {
             throw "Unsupported release target in manifest: $($Manifest.platform)/$($Manifest.arch)"
         }
-        if ([string]$Manifest.version -cne $ExpectedVersion) {
+        if (-not ($Manifest.version -is [string]) -or $Manifest.version -cne $ExpectedVersion) {
             throw "Manifest version ($($Manifest.version)) does not match selected release ($ExpectedVersion)."
         }
-        if ($null -eq (Parse-AlphaVersion -RawVersion ([string]$Manifest.version))) {
+        if ($null -eq (Parse-AlphaVersion -RawVersion $Manifest.version)) {
             throw "Manifest version is not an eligible alpha semver: $($Manifest.version)"
         }
-        if ([string]$Manifest.commit -cnotmatch $CommitShaPattern) {
+        if (-not ($Manifest.commit -is [string]) -or $Manifest.commit -cnotmatch $CommitShaPattern) {
             throw 'Manifest commit SHA is invalid.'
+        }
+        if (-not ($Manifest.signingKeyId -is [string]) -or $Manifest.signingKeyId -cnotmatch $KeyIdPattern) {
+            throw 'Manifest signingKeyId is invalid.'
+        }
+        if ($RevokedKeyIds -ccontains $Manifest.signingKeyId) {
+            throw "Release manifest signing key '$($Manifest.signingKeyId)' has been revoked."
+        }
+        if ($Manifest.signingKeyId -cne $ExpectedKeyId) {
+            throw "Release manifest signingKeyId ($($Manifest.signingKeyId)) does not match verifying key ($ExpectedKeyId)."
         }
 
         $artifact = $Manifest.artifact
@@ -435,37 +535,46 @@ param(
         $artifactProps = @($artifact.PSObject.Properties | ForEach-Object { $_.Name })
         $allowedArtifactProps = @('filename', 'kind', 'entryRelativePath', 'size', 'sha256')
         foreach ($name in @('filename', 'kind', 'size', 'sha256')) {
-            if ($artifactProps -notcontains $name) {
+            if ($artifactProps -cnotcontains $name) {
                 throw "Release manifest artifact is missing required property: $name"
             }
         }
         foreach ($name in $artifactProps) {
-            if ($allowedArtifactProps -notcontains $name) {
+            if ($allowedArtifactProps -cnotcontains $name) {
                 throw "Release manifest artifact contains unexpected property: $name"
             }
         }
 
-        $filename = [string]$artifact.filename
+        if (-not ($artifact.filename -is [string])) {
+            throw 'Release manifest artifact filename must be a string.'
+        }
+        $filename = $artifact.filename
         if ($filename -cnotmatch $ArtifactFilenamePattern -or $filename.Contains('..') -or $filename.Contains('/') -or $filename.Contains('\')) {
             throw "Release manifest artifact filename is invalid: $filename"
         }
 
-        $kind = [string]$artifact.kind
+        if (-not ($artifact.kind -is [string])) {
+            throw 'Release manifest artifact kind must be a string.'
+        }
+        $kind = $artifact.kind
         if ($kind -ceq 'exe') {
             if (-not $filename.EndsWith('.exe', [System.StringComparison]::Ordinal)) {
                 throw "Executable artifact filename must end with .exe: $filename"
             }
-            if ($artifactProps -contains 'entryRelativePath') {
+            if ($artifactProps -ccontains 'entryRelativePath') {
                 throw 'Executable artifact manifest must not specify entryRelativePath.'
             }
         } elseif ($kind -ceq 'zip') {
             if (-not $filename.EndsWith('.zip', [System.StringComparison]::Ordinal)) {
                 throw "ZIP artifact filename must end with .zip: $filename"
             }
-            if ($artifactProps -notcontains 'entryRelativePath') {
+            if ($artifactProps -cnotcontains 'entryRelativePath') {
                 throw 'ZIP artifact manifest must specify entryRelativePath.'
             }
-            $entryRel = [string]$artifact.entryRelativePath
+            if (-not ($artifact.entryRelativePath -is [string])) {
+                throw 'ZIP artifact entryRelativePath must be a string.'
+            }
+            $entryRel = $artifact.entryRelativePath
             if ($entryRel -cnotmatch $EntryRelativePathPattern -or $entryRel.Contains('..') -or $entryRel.Contains('\') -or $entryRel.StartsWith('/', [System.StringComparison]::Ordinal)) {
                 throw "Invalid entryRelativePath in release manifest: $entryRel"
             }
@@ -482,8 +591,7 @@ param(
             throw "Release manifest artifact size out of allowed bounds: $size"
         }
 
-        $sha256 = [string]$artifact.sha256
-        if ($sha256 -cnotmatch $Sha256Pattern) {
+        if (-not ($artifact.sha256 -is [string]) -or $artifact.sha256 -cnotmatch $Sha256Pattern) {
             throw 'Release manifest artifact sha256 is invalid.'
         }
     }
@@ -656,7 +764,7 @@ param(
         param(
             [Parameter(Mandatory = $true)][string]$VersionDir,
             [Parameter(Mandatory = $true)][string]$ExpectedVersion,
-            [Parameter(Mandatory = $true)][hashtable]$VerificationKey
+            [Parameter(Mandatory = $true)][hashtable]$KeySet
         )
 
         try {
@@ -675,25 +783,27 @@ param(
             $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
             $sigText = [System.IO.File]::ReadAllText($sigPath, [System.Text.Encoding]::UTF8)
 
-            if (-not (Test-ManifestSignature -ManifestBytes $manifestBytes -SignatureBase64 $sigText -VerificationKey $VerificationKey)) {
+            $matchedKeyId = Find-MatchingSigningKeyId -ManifestBytes $manifestBytes -SignatureBase64 $sigText -KeySet $KeySet
+            if ($null -eq $matchedKeyId) {
                 return $null
             }
 
             $manifestText = [System.Text.Encoding]::UTF8.GetString($manifestBytes)
             $manifest = $manifestText | ConvertFrom-Json
-            Assert-ValidReleaseManifest -Manifest $manifest -ExpectedVersion $ExpectedVersion
+            Assert-ValidReleaseManifest -Manifest $manifest -ExpectedVersion $ExpectedVersion -ExpectedKeyId $matchedKeyId -RevokedKeyIds $KeySet.RevokedKeyIds
             $artifactPath = Join-Path $VersionDir ([string]$manifest.artifact.filename)
             Assert-ValidArtifactFile -ArtifactPath $artifactPath -ArtifactManifest $manifest.artifact
 
             $kind = [string]$manifest.artifact.kind
             if ($kind -ceq 'exe') {
                 return @{
-                    Version    = $ExpectedVersion
-                    Kind       = 'exe'
-                    RuntimeExe = $artifactPath
-                    EntryPath  = ''
-                    VersionDir = $VersionDir
-                    Commit     = [string]$manifest.commit
+                    Version      = $ExpectedVersion
+                    Kind         = 'exe'
+                    RuntimeExe   = $artifactPath
+                    EntryPath    = ''
+                    VersionDir   = $VersionDir
+                    Commit       = [string]$manifest.commit
+                    SigningKeyId = $matchedKeyId
                 }
             }
 
@@ -712,12 +822,13 @@ param(
             }
 
             return @{
-                Version    = $ExpectedVersion
-                Kind       = 'zip'
-                RuntimeExe = $runtimeExe
-                EntryPath  = $entryFullPath
-                VersionDir = $VersionDir
-                Commit     = [string]$manifest.commit
+                Version      = $ExpectedVersion
+                Kind         = 'zip'
+                RuntimeExe   = $runtimeExe
+                EntryPath    = $entryFullPath
+                VersionDir   = $VersionDir
+                Commit       = [string]$manifest.commit
+                SigningKeyId = $matchedKeyId
             }
         } catch {
             return $null
@@ -727,7 +838,7 @@ param(
     function Find-BestVerifiedCachedRelease {
         param(
             [Parameter(Mandatory = $true)][string]$ReleasesDir,
-            [Parameter(Mandatory = $true)][hashtable]$VerificationKey
+            [Parameter(Mandatory = $true)][hashtable]$KeySet
         )
 
         if (-not (Test-Path -LiteralPath $ReleasesDir -PathType Container)) {
@@ -742,7 +853,7 @@ param(
             if ($null -eq $parsed -or $parsed.Version -cne $dir.Name) {
                 continue
             }
-            $verified = Get-VerifiedCachedRelease -VersionDir $dir.FullName -ExpectedVersion $parsed.Version -VerificationKey $VerificationKey
+            $verified = Get-VerifiedCachedRelease -VersionDir $dir.FullName -ExpectedVersion $parsed.Version -KeySet $KeySet
             if ($null -eq $verified) {
                 continue
             }
@@ -759,6 +870,9 @@ param(
         param([Parameter(Mandatory = $true)][string]$ApiUrl)
 
         $rawBytes = Invoke-InitScopeHttpDownload -Url $ApiUrl -MaxBytes (5 * 1024 * 1024) -Accept 'application/vnd.github+json'
+        if ($null -eq $rawBytes -or $rawBytes.Length -eq 0) {
+            throw 'GitHub releases endpoint returned empty response.'
+        }
         $jsonText = [System.Text.Encoding]::UTF8.GetString($rawBytes)
         $releases = $jsonText | ConvertFrom-Json
 
@@ -842,7 +956,7 @@ param(
         param(
             [Parameter(Mandatory = $true)][hashtable]$ReleaseInfo,
             [Parameter(Mandatory = $true)][string]$CacheRootPath,
-            [Parameter(Mandatory = $true)][hashtable]$VerificationKey
+            [Parameter(Mandatory = $true)][hashtable]$KeySet
         )
 
         $releasesDir = Join-Path $CacheRootPath 'releases'
@@ -860,7 +974,7 @@ param(
         $stagingDir = Join-Path $stagingRoot ("$version-$PID-" + [guid]::NewGuid().ToString('N'))
         try {
             # Double-check after acquiring the per-version lock so concurrent launches reuse the result.
-            $existing = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -VerificationKey $VerificationKey
+            $existing = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -KeySet $KeySet
             if ($null -ne $existing) {
                 return $existing
             }
@@ -869,17 +983,24 @@ param(
 
             # 1. Download manifest and detached signature first.
             $manifestBytes = Invoke-InitScopeHttpDownload -Url ([string]$ReleaseInfo.ManifestAsset.browser_download_url) -MaxBytes $MaxManifestBytes
+            if ($null -eq $manifestBytes -or $manifestBytes.Length -eq 0) {
+                throw "Release manifest is empty for version $version."
+            }
             $sigBytes = Invoke-InitScopeHttpDownload -Url ([string]$ReleaseInfo.SignatureAsset.browser_download_url) -MaxBytes $MaxSignatureBytes
+            if ($null -eq $sigBytes -or $sigBytes.Length -eq 0) {
+                throw "Release manifest signature verification failed for version $version (signature is empty)."
+            }
             $sigText = [System.Text.Encoding]::UTF8.GetString($sigBytes)
 
-            # 2. Verify manifest signature BEFORE trusting any manifest field or downloading the artifact.
-            if (-not (Test-ManifestSignature -ManifestBytes $manifestBytes -SignatureBase64 $sigText -VerificationKey $VerificationKey)) {
+            # 2. Verify manifest signature against active (non-revoked) trusted keys BEFORE trusting any field.
+            $matchedKeyId = Find-MatchingSigningKeyId -ManifestBytes $manifestBytes -SignatureBase64 $sigText -KeySet $KeySet
+            if ($null -eq $matchedKeyId) {
                 throw "Release manifest signature verification failed for version $version."
             }
 
             $manifestText = [System.Text.Encoding]::UTF8.GetString($manifestBytes)
             $manifest = $manifestText | ConvertFrom-Json
-            Assert-ValidReleaseManifest -Manifest $manifest -ExpectedVersion $version
+            Assert-ValidReleaseManifest -Manifest $manifest -ExpectedVersion $version -ExpectedKeyId $matchedKeyId -RevokedKeyIds $KeySet.RevokedKeyIds
 
             $expectedFilename = [string]$manifest.artifact.filename
             $artifactAsset = $null
@@ -921,7 +1042,7 @@ param(
 
             # 6. Atomically move verified staging directory into versioned cache (never replace a valid cache).
             if (Test-Path -LiteralPath $versionDir -PathType Container) {
-                $rechecked = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -VerificationKey $VerificationKey
+                $rechecked = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -KeySet $KeySet
                 if ($null -ne $rechecked) {
                     return $rechecked
                 }
@@ -936,7 +1057,7 @@ param(
             }
 
             [System.IO.Directory]::Move($stagingDir, $versionDir)
-            $installed = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -VerificationKey $VerificationKey
+            $installed = Get-VerifiedCachedRelease -VersionDir $versionDir -ExpectedVersion $version -KeySet $KeySet
             if ($null -eq $installed) {
                 throw "Post-install verification failed for cached version $version."
             }
@@ -959,11 +1080,11 @@ param(
         param(
             [Parameter(Mandatory = $true)][string]$CacheRootPath,
             [Parameter(Mandatory = $true)][string]$ApiUrl,
-            [Parameter(Mandatory = $true)][hashtable]$VerificationKey
+            [Parameter(Mandatory = $true)][hashtable]$KeySet
         )
 
         $releasesDir = Join-Path $CacheRootPath 'releases'
-        $cached = Find-BestVerifiedCachedRelease -ReleasesDir $releasesDir -VerificationKey $VerificationKey
+        $cached = Find-BestVerifiedCachedRelease -ReleasesDir $releasesDir -KeySet $KeySet
 
         if ($LauncherOfflineOnly) {
             if ($null -ne $cached) {
@@ -986,7 +1107,7 @@ param(
                 }
             }
             Write-Host "Downloading InitScope $($latest.Version)..."
-            return Install-VerifiedRelease -ReleaseInfo $latest -CacheRootPath $CacheRootPath -VerificationKey $VerificationKey
+            return Install-VerifiedRelease -ReleaseInfo $latest -CacheRootPath $CacheRootPath -KeySet $KeySet
         } catch {
             $reason = $_.Exception.Message
             if ($null -ne $cached) {
@@ -1109,8 +1230,8 @@ param(
     }
 
     # Main execution flow.
-    $verificationKey = Get-ManifestVerificationKey
-    $selectedRelease = Resolve-VerifiedInitScopeRelease -CacheRootPath $LauncherCacheRoot -ApiUrl $LauncherReleasesApiUrl -VerificationKey $verificationKey
+    $keySet = Get-ActiveVerificationKeySet
+    $selectedRelease = Resolve-VerifiedInitScopeRelease -CacheRootPath $LauncherCacheRoot -ApiUrl $LauncherReleasesApiUrl -KeySet $keySet
 
     $selectedOption = ''
     if (-not [string]::IsNullOrWhiteSpace($LauncherMode)) {
@@ -1155,4 +1276,7 @@ param(
     -LauncherOfflineOnly ([bool]$OfflineOnly) `
     -LauncherTestModulus $TestPublicKeyModulusBase64Url `
     -LauncherTestExponent $TestPublicKeyExponentBase64Url `
+    -LauncherTestKeyId $TestPublicKeyId `
+    -LauncherTestTrustedKeysJson $TestTrustedKeysJson `
+    -LauncherTestRevokedKeyIds $TestRevokedKeyIds `
     -LauncherAllowLoopback ([bool]$AllowLoopbackForTesting)

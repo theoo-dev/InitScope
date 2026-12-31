@@ -8,6 +8,7 @@ export default defineConfig({
       'tests/package/**/*.test.ts',
       'tests/packaging/**/*.test.ts',
       'tests/launcher/**/*.test.ts',
+      'tests/release/**/*.test.ts',
     ],
   },
 });
