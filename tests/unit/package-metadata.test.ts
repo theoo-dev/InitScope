@@ -22,15 +22,34 @@ interface PackageJson {
   readonly dependencies?: Readonly<Record<string, string>>;
 }
 
+interface PackageLockJson {
+  readonly name: string;
+  readonly version: string;
+  readonly packages?: Readonly<
+    Record<
+      string,
+      {
+        readonly name?: string;
+        readonly version?: string;
+        readonly license?: string;
+      }
+    >
+  >;
+}
+
+const ALPHA_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha(?:\.(0|[1-9]\d*))?$/;
+
 describe('npm package metadata contract', () => {
   const pkgPath = path.resolve('package.json');
+  const lockPath = path.resolve('package-lock.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as PackageJson;
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as PackageLockJson;
 
-  it('preserves provisional metadata, private protection, Node engines, entry points, and strict files allowlist', () => {
+  it('preserves alpha version contract, MIT license, private protection, Node engines, entry points, and strict files allowlist', () => {
     expect(pkg.name).toBe('initscope');
-    expect(pkg.version).toBe('0.0.0');
+    expect(pkg.version).toMatch(ALPHA_VERSION_PATTERN);
     expect(pkg.private).toBe(true);
-    expect(pkg.license).toBe('Apache-2.0');
+    expect(pkg.license).toBe('MIT');
     expect(pkg.type).toBe('module');
     expect(pkg.main).toBe('./dist/index.js');
     expect(pkg.types).toBe('./dist/index.d.ts');
@@ -56,6 +75,15 @@ describe('npm package metadata contract', () => {
       commander: expect.any(String),
       ignore: expect.any(String),
     });
+  });
+
+  it('keeps package-lock.json root metadata synchronized with package.json', () => {
+    const rootLockPackage = lock.packages?.[''];
+    expect(lock.name).toBe(pkg.name);
+    expect(lock.version).toBe(pkg.version);
+    expect(rootLockPackage?.name).toBe(pkg.name);
+    expect(rootLockPackage?.version).toBe(pkg.version);
+    expect(rootLockPackage?.license).toBe(pkg.license);
   });
 
   it('keeps all non-compiled runtime assets referenced via import.meta.url present on disk', () => {
