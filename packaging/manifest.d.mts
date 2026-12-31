@@ -12,6 +12,7 @@ export interface ReleaseManifest {
   readonly schemaVersion: '1.0';
   readonly version: string;
   readonly channel: 'alpha';
+  /** Exact Git commit object ID (40-char lowercase SHA-1 or 64-char lowercase SHA-256). */
   readonly commit: string;
   readonly platform: 'win32';
   readonly arch: 'x64';
@@ -21,6 +22,7 @@ export interface ReleaseManifest {
 
 export interface CreateReleaseManifestInput {
   readonly version: string;
+  /** Exact Git commit object ID (40-char lowercase SHA-1 or 64-char lowercase SHA-256). */
   readonly commit: string;
   readonly artifactPath: string;
   readonly artifactFilename?: string;
@@ -49,6 +51,7 @@ export interface ChecksumEntry {
 }
 
 export const ALPHA_VERSION_PATTERN: RegExp;
+/** Matches exact lowercase Git commit object IDs (40-char SHA-1 or 64-char SHA-256). */
 export const COMMIT_SHA_PATTERN: RegExp;
 export const SHA256_PATTERN: RegExp;
 export const KEY_ID_PATTERN: RegExp;

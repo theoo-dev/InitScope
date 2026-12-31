@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export const ALPHA_VERSION_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha(?:\.(0|[1-9]\d*))?$/;
-export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+export const COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const KEY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 export const ARTIFACT_FILENAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|zip)$/;
@@ -48,7 +48,9 @@ export function createReleaseManifest({
     throw new Error(`Invalid alpha release version: ${String(version)}`);
   }
   if (typeof commit !== 'string' || !COMMIT_SHA_PATTERN.test(commit)) {
-    throw new Error(`Invalid commit SHA (expected 40 lowercase hex chars): ${String(commit)}`);
+    throw new Error(
+      `Invalid commit SHA (expected 40-char SHA-1 or 64-char SHA-256 lowercase hex): ${String(commit)}`,
+    );
   }
   if (platform !== 'win32') {
     throw new Error(`Unsupported release platform: ${String(platform)}`);

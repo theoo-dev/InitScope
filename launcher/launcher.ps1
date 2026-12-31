@@ -97,7 +97,7 @@ param(
         'release-assets.githubusercontent.com'
     )
     $AlphaVersionPattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha(?:\.(0|[1-9]\d*))?\z'
-    $CommitShaPattern = '^[0-9a-f]{40}\z'
+    $CommitShaPattern = '^(?:[0-9a-f]{40}|[0-9a-f]{64})\z'
     $Sha256Pattern = '^[0-9a-f]{64}\z'
     $KeyIdPattern = '^[a-z0-9][a-z0-9._-]{1,63}\z'
     $ArtifactFilenamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|zip)\z'

@@ -40,6 +40,7 @@ const PACKAGE_VERSION = (
   JSON.parse(readFileSync(path.resolve('package.json'), 'utf8')) as { version: string }
 ).version;
 const TEST_COMMIT = '28ebe6d72a52b2870abf82b75a8da56d8b166d9f';
+const TEST_COMMIT_SHA256 = '6f8773f7ea3809850dfa3cbddb29a9db0ed2fdc5db8f2a79afd174bf94490b2a';
 
 function detectPowerShells(): ShellTarget[] {
   const shells: ShellTarget[] = [];
@@ -139,10 +140,11 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
     overrides: Partial<MockReleaseConfig> = {},
     signingKey: ReturnType<typeof generateTestSigningKeyPair> = keyPair,
     manifestKeyId = signingKey.keyId,
+    commitId = TEST_COMMIT,
   ): MockReleaseConfig {
     const manifest = createReleaseManifest({
       version,
-      commit: TEST_COMMIT,
+      commit: commitId,
       artifactPath: realZipPath,
       artifactFilename: 'initscope-win-x64.zip',
       kind: 'zip',
@@ -349,14 +351,24 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
         expect(second.exitCode, second.stderr).toBe(0);
         expect(requestCounts.get('/assets/0.1.0-alpha.10/initscope-win-x64.zip')).toBe(1);
 
-        // 3. Newer alpha release available -> installs into isolated version directory.
-        releasesHandler = () => [buildValidSignedRelease('0.1.0-alpha.11')];
+        // 3. Newer alpha release with 64-char SHA-256 commit -> installs into isolated version directory preserving exact commit.
+        releasesHandler = () => [
+          buildValidSignedRelease('0.1.0-alpha.11', {}, keyPair, keyPair.keyId, TEST_COMMIT_SHA256),
+        ];
         const third = await runPsScript(
           shell,
           `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit ${keyArgs}`,
         );
         expect(third.exitCode, third.stderr).toBe(0);
         expect(existsSync(path.join(cacheRoot, 'releases', '0.1.0-alpha.11'))).toBe(true);
+        const cachedSha256Manifest = JSON.parse(
+          await readFile(
+            path.join(cacheRoot, 'releases', '0.1.0-alpha.11', 'release-manifest.json'),
+            'utf8',
+          ),
+        ) as { commit: string };
+        expect(cachedSha256Manifest.commit).toBe(TEST_COMMIT_SHA256);
+        expect(cachedSha256Manifest.commit).toHaveLength(64);
         expect(existsSync(path.join(cacheRoot, 'releases', '0.1.0-alpha.10'))).toBe(true);
 
         // 4. Failed download of newer release falls back to existing verified cached version.
@@ -559,12 +571,23 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
             })(),
             pattern: /does not match selected release/i,
           },
-          {
-            name: 'invalid-commit-format',
+          ...[
+            { suffix: '15', label: 'non-hex', badCommit: 'NOT_A_HEX_SHA' },
+            { suffix: '16', label: '39-char', badCommit: 'a'.repeat(39) },
+            { suffix: '17', label: '41-char', badCommit: 'a'.repeat(41) },
+            { suffix: '18', label: '63-char', badCommit: 'a'.repeat(63) },
+            { suffix: '19', label: '65-char', badCommit: 'a'.repeat(65) },
+            {
+              suffix: '20',
+              label: 'uppercase-64',
+              badCommit: TEST_COMMIT_SHA256.toUpperCase(),
+            },
+          ].map(({ suffix, label, badCommit }) => ({
+            name: `invalid-commit-${label}`,
             rel: (() => {
-              const base = buildValidSignedRelease('0.2.0-alpha.15');
+              const base = buildValidSignedRelease(`0.2.0-alpha.${suffix}`);
               const altered = Buffer.from(
-                base.manifestBytes!.toString('utf8').replace(TEST_COMMIT, 'NOT_A_HEX_SHA'),
+                base.manifestBytes!.toString('utf8').replace(TEST_COMMIT, badCommit),
                 'utf8',
               );
               return {
@@ -574,7 +597,7 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
               };
             })(),
             pattern: /commit SHA is invalid/i,
-          },
+          })),
         ];
 
         for (const testCase of cases) {

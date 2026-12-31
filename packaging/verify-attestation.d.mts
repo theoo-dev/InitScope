@@ -7,6 +7,7 @@ export interface BuildAttestationVerifyArgsInput {
   readonly repository?: string;
   readonly signerWorkflow?: string;
   readonly sourceRef: string;
+  /** Exact Git commit object ID (40-char lowercase SHA-1 or 64-char lowercase SHA-256). */
   readonly sourceDigest: string;
   readonly predicateType?: string;
 }
@@ -17,6 +18,7 @@ export interface ValidateAttestationPayloadInput {
   readonly repository?: string;
   readonly signerWorkflow?: string;
   readonly sourceRef: string;
+  /** Exact Git commit object ID (40-char lowercase SHA-1 or 64-char lowercase SHA-256). */
   readonly sourceDigest: string;
   readonly predicateType?: string;
 }
@@ -28,6 +30,7 @@ export interface ValidatedAttestationResult {
   readonly repository: string;
   readonly signerWorkflow: string;
   readonly sourceRef: string;
+  /** Exact Git commit object ID (40-char lowercase SHA-1 or 64-char lowercase SHA-256). */
   readonly sourceDigest: string;
 }
 

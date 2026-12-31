@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import {
+  DEFAULT_PRIVATE_KEY_ENV_VAR,
+  generateTestSigningKeyPair,
+  sha256FileHex,
+} from '../../packaging/manifest.mjs';
+import { generateAndSignReleaseAssets } from '../../packaging/release-sign.mjs';
 import { parseAlphaReleaseTag, validateReleaseTag } from '../../packaging/validate-release-tag.mjs';
 import {
   EXPECTED_PREDICATE_TYPE,
@@ -16,8 +22,19 @@ import {
 
 const WORKFLOW_PATH = path.resolve('.github/workflows/release-alpha.yml');
 const WORKFLOW_TEXT = readFileSync(WORKFLOW_PATH, 'utf8').replaceAll('\r\n', '\n');
-const VALID_COMMIT = '69f845a6dabe5f6b3c8dbb679c3004747b805d88';
+const VALID_COMMIT_SHA1 = '69f845a6dabe5f6b3c8dbb679c3004747b805d88';
+const VALID_COMMIT_SHA256 = '6f8773f7ea3809850dfa3cbddb29a9db0ed2fdc5db8f2a79afd174bf94490b2a';
 const VALID_SHA256 = 'e45bfa092db09e77fc14aafbad4c41cf2bf773cbaefadba0ea9ce30f41f48128';
+const INVALID_COMMITS = [
+  { label: '39-char hex', value: 'a'.repeat(39) },
+  { label: '41-char hex', value: 'a'.repeat(41) },
+  { label: '63-char hex', value: 'a'.repeat(63) },
+  { label: '65-char hex', value: 'a'.repeat(65) },
+  { label: 'uppercase 40-char', value: VALID_COMMIT_SHA1.toUpperCase() },
+  { label: 'uppercase 64-char', value: VALID_COMMIT_SHA256.toUpperCase() },
+  { label: 'non-hex 40-char', value: `${'a'.repeat(39)}g` },
+  { label: 'non-hex 64-char', value: `${'a'.repeat(63)}z` },
+];
 
 function makeValidAttestationPayload(
   overrides: {
@@ -33,7 +50,7 @@ function makeValidAttestationPayload(
   const repository = overrides.repository ?? EXPECTED_REPOSITORY;
   const workflowPath = overrides.workflowPath ?? '.github/workflows/release-alpha.yml';
   const ref = overrides.ref ?? 'refs/tags/v0.1.0-alpha.1';
-  const digest = overrides.digest ?? VALID_COMMIT;
+  const digest = overrides.digest ?? VALID_COMMIT_SHA1;
   return [
     {
       verificationResult: {
@@ -76,37 +93,52 @@ describe('release tag validation', () => {
     await rm(repoDir, { recursive: true, force: true });
   });
 
-  it('accepts valid alpha tags matching package.json, embedded version, and main ancestry', () => {
+  it('accepts valid alpha tags matching package.json, embedded version, and main ancestry for both SHA-1 and SHA-256 commits', () => {
     expect(parseAlphaReleaseTag('v0.1.0-alpha')).toBe('0.1.0-alpha');
     expect(parseAlphaReleaseTag('v0.1.0-alpha.1')).toBe('0.1.0-alpha.1');
 
-    const res = validateReleaseTag({
-      tagName: 'v0.1.0-alpha.1',
-      packageVersion: '0.1.0-alpha.1',
-      commitSha: VALID_COMMIT,
-      isAncestorOfMain: true,
-      embeddedVersion: '0.1.0-alpha.1',
-      cliVersionOutput: '0.1.0-alpha.1\n',
-    });
-    expect(res).toEqual({
-      tagName: 'v0.1.0-alpha.1',
-      version: '0.1.0-alpha.1',
-      channel: 'alpha',
-      commitSha: VALID_COMMIT,
-    });
+    for (const commitSha of [VALID_COMMIT_SHA1, VALID_COMMIT_SHA256]) {
+      const res = validateReleaseTag({
+        tagName: 'v0.1.0-alpha.1',
+        packageVersion: '0.1.0-alpha.1',
+        commitSha,
+        isAncestorOfMain: true,
+        embeddedVersion: '0.1.0-alpha.1',
+        cliVersionOutput: '0.1.0-alpha.1\n',
+      });
+      expect(res).toEqual({
+        tagName: 'v0.1.0-alpha.1',
+        version: '0.1.0-alpha.1',
+        channel: 'alpha',
+        commitSha,
+      });
+    }
   });
 
-  it('rejects invalid tags, version mismatches (including 0.0.0), and commits not on main', () => {
+  it('rejects invalid tags, malformed commit IDs, version mismatches (including 0.0.0), and commits not on main', () => {
     expect(() => parseAlphaReleaseTag('0.1.0-alpha.1')).toThrow(/start with 'v'/i);
     expect(() => parseAlphaReleaseTag('v0.1.0')).toThrow(/alpha/i);
     expect(() => parseAlphaReleaseTag('v0.1.0-beta.1')).toThrow(/alpha/i);
     expect(() => parseAlphaReleaseTag('v0.1.0-rc.1')).toThrow(/alpha/i);
 
+    for (const invalid of INVALID_COMMITS) {
+      expect(
+        () =>
+          validateReleaseTag({
+            tagName: 'v0.1.0-alpha.1',
+            packageVersion: '0.1.0-alpha.1',
+            commitSha: invalid.value,
+            isAncestorOfMain: true,
+          }),
+        `validateReleaseTag should reject ${invalid.label}`,
+      ).toThrow(/commit SHA/i);
+    }
+
     expect(() =>
       validateReleaseTag({
         tagName: 'v0.1.0-alpha.1',
         packageVersion: '0.0.0',
-        commitSha: VALID_COMMIT,
+        commitSha: VALID_COMMIT_SHA1,
         isAncestorOfMain: true,
       }),
     ).toThrow(/does not match package\.json/i);
@@ -115,7 +147,7 @@ describe('release tag validation', () => {
       validateReleaseTag({
         tagName: 'v0.1.0-alpha.1',
         packageVersion: '0.1.0-alpha.1',
-        commitSha: VALID_COMMIT,
+        commitSha: VALID_COMMIT_SHA1,
         isAncestorOfMain: false,
       }),
     ).toThrow(/ancestor/i);
@@ -124,7 +156,7 @@ describe('release tag validation', () => {
       validateReleaseTag({
         tagName: 'v0.1.0-alpha.1',
         packageVersion: '0.1.0-alpha.1',
-        commitSha: VALID_COMMIT,
+        commitSha: VALID_COMMIT_SHA1,
         isAncestorOfMain: true,
         embeddedVersion: '0.1.0-alpha.2',
       }),
@@ -134,70 +166,131 @@ describe('release tag validation', () => {
       validateReleaseTag({
         tagName: 'v0.1.0-alpha.1',
         packageVersion: '0.1.0-alpha.1',
-        commitSha: VALID_COMMIT,
+        commitSha: VALID_COMMIT_SHA1,
         isAncestorOfMain: true,
         cliVersionOutput: '0.0.0',
       }),
     ).toThrow(/--version/i);
   });
 
-  it('verifies real git main-branch ancestry via CLI invocation', () => {
-    const mainSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: repoDir,
-      encoding: 'utf8',
-    }).trim();
-    execFileSync('git', ['checkout', '-b', 'side'], { cwd: repoDir });
-    execFileSync('git', ['commit', '--allow-empty', '-m', 'side commit'], { cwd: repoDir });
-    const sideSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: repoDir,
-      encoding: 'utf8',
-    }).trim();
-
-    const pkgPath = path.join(repoDir, 'package.json');
-    execFileSync(
-      process.execPath,
-      [
-        '-e',
-        `require('node:fs').writeFileSync(${JSON.stringify(pkgPath)}, JSON.stringify({ version: '0.1.0-alpha.1' }))`,
-      ],
-      { cwd: repoDir },
-    );
-
+  it('verifies real git main-branch ancestry via CLI invocation for both SHA-1 and SHA-256 repositories', async () => {
     const scriptPath = path.resolve('packaging/validate-release-tag.mjs');
-    const okOut = execFileSync(
-      process.execPath,
-      [
-        scriptPath,
-        '--tag',
-        'v0.1.0-alpha.1',
-        '--commit',
-        mainSha,
-        '--main-ref',
-        'main',
-        '--package-json',
-        pkgPath,
-      ],
-      { cwd: repoDir, encoding: 'utf8' },
-    );
-    expect(JSON.parse(okOut)).toMatchObject({ version: '0.1.0-alpha.1', commitSha: mainSha });
 
-    expect(() =>
-      execFileSync(
-        process.execPath,
-        [
-          scriptPath,
-          '--tag',
-          'v0.1.0-alpha.1',
-          '--commit',
-          sideSha,
-          '--main-ref',
-          'main',
-          '--package-json',
-          pkgPath,
-        ],
-        { cwd: repoDir, encoding: 'utf8', stdio: 'pipe' },
-      ),
-    ).toThrow();
+    for (const format of [
+      { objectFormat: 'sha1', expectedLength: 40 },
+      { objectFormat: 'sha256', expectedLength: 64 },
+    ] as const) {
+      const formatRepo = await mkdtemp(
+        path.join(tmpdir(), `initscope-reltag-${format.objectFormat}-`),
+      );
+      try {
+        execFileSync('git', ['init', `--object-format=${format.objectFormat}`, '-b', 'main'], {
+          cwd: formatRepo,
+        });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: formatRepo });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: formatRepo });
+        await writeFile(path.join(formatRepo, 'file.txt'), 'main');
+        execFileSync('git', ['add', '.'], { cwd: formatRepo });
+        execFileSync('git', ['commit', '-m', 'main commit'], { cwd: formatRepo });
+        const mainSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: formatRepo,
+          encoding: 'utf8',
+        }).trim();
+        expect(mainSha).toHaveLength(format.expectedLength);
+
+        execFileSync('git', ['checkout', '-b', 'side'], { cwd: formatRepo });
+        execFileSync('git', ['commit', '--allow-empty', '-m', 'side commit'], { cwd: formatRepo });
+        const sideSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: formatRepo,
+          encoding: 'utf8',
+        }).trim();
+
+        const pkgPath = path.join(formatRepo, 'package.json');
+        await writeFile(pkgPath, JSON.stringify({ version: '0.1.0-alpha.1' }));
+
+        const okOut = execFileSync(
+          process.execPath,
+          [
+            scriptPath,
+            '--tag',
+            'v0.1.0-alpha.1',
+            '--commit',
+            mainSha,
+            '--main-ref',
+            'main',
+            '--package-json',
+            pkgPath,
+          ],
+          { cwd: formatRepo, encoding: 'utf8' },
+        );
+        expect(JSON.parse(okOut)).toMatchObject({ version: '0.1.0-alpha.1', commitSha: mainSha });
+
+        expect(() =>
+          execFileSync(
+            process.execPath,
+            [
+              scriptPath,
+              '--tag',
+              'v0.1.0-alpha.1',
+              '--commit',
+              sideSha,
+              '--main-ref',
+              'main',
+              '--package-json',
+              pkgPath,
+            ],
+            { cwd: formatRepo, encoding: 'utf8', stdio: 'pipe' },
+          ),
+        ).toThrow();
+
+        // End-to-end SHA-256 metadata flow without truncation:
+        // validate-release-tag -> generateAndSignReleaseAssets -> buildAttestationVerifyArgs -> validateAttestationVerificationPayload
+        if (format.objectFormat === 'sha256') {
+          const artifactPath = path.join(formatRepo, 'initscope-win-x64.zip');
+          await writeFile(artifactPath, Buffer.from('PK-sha256-e2e-artifact'));
+          const keyPair = generateTestSigningKeyPair('e2e-sha256-key');
+          const pem = keyPair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+          const signed = generateAndSignReleaseAssets({
+            version: '0.1.0-alpha.1',
+            commit: (JSON.parse(okOut) as { commitSha: string }).commitSha,
+            artifactPath,
+            signingKeyId: keyPair.keyId,
+            outputDir: path.join(formatRepo, 'out'),
+            env: {
+              [DEFAULT_PRIVATE_KEY_ENV_VAR]: Buffer.from(pem, 'utf8').toString('base64'),
+            },
+          });
+          const writtenManifest = JSON.parse(readFileSync(signed.manifestPath, 'utf8')) as {
+            commit: string;
+          };
+          expect(writtenManifest.commit).toBe(mainSha);
+          expect(writtenManifest.commit).toHaveLength(64);
+
+          const artifactSha256 = sha256FileHex(artifactPath);
+          const verifyArgs = buildAttestationVerifyArgs({
+            artifactPath,
+            sourceRef: 'refs/tags/v0.1.0-alpha.1',
+            sourceDigest: writtenManifest.commit,
+          });
+          expect(verifyArgs).toContain(mainSha);
+          const attestationRes = validateAttestationVerificationPayload(
+            makeValidAttestationPayload({
+              digest: mainSha,
+              subjectSha256: artifactSha256,
+            }),
+            {
+              expectedFilename: 'initscope-win-x64.zip',
+              expectedSha256: artifactSha256,
+              sourceRef: 'refs/tags/v0.1.0-alpha.1',
+              sourceDigest: writtenManifest.commit,
+            },
+          );
+          expect(attestationRes.sourceDigest).toBe(mainSha);
+        }
+      } finally {
+        await rm(formatRepo, { recursive: true, force: true });
+      }
+    }
 
     // Invalid tag or commit SHA must fail before attempting to read package.json.
     const missingPkgPath = path.join(repoDir, 'does-not-exist-package.json');
@@ -209,7 +302,7 @@ describe('release tag validation', () => {
           '--tag',
           'v0.1.0-beta.1',
           '--commit',
-          mainSha,
+          VALID_COMMIT_SHA1,
           '--main-ref',
           'main',
           '--package-json',
@@ -293,6 +386,19 @@ describe('release-alpha.yml security and job-separation contract', () => {
     expect(signSection).toContain("'```powershell'");
     expect(signSection).toContain("'```'");
 
+    // Exact GITHUB_SHA must propagate verbatim across validation, metadata, attestation, signing, and draft release creation.
+    expect(buildSection).toContain('--commit "$env:GITHUB_SHA"');
+    expect(buildSection).toContain('"commit=$($parsed.commitSha)" >> $env:GITHUB_OUTPUT');
+    expect(buildSection).toContain('RELEASE_COMMIT: ${{ steps.tag.outputs.commit }}');
+    expect(buildSection).toContain('commit   = $env:RELEASE_COMMIT');
+    expect(attestSection).toContain('RELEASE_COMMIT: ${{ needs.build.outputs.commit }}');
+    expect(attestSection).toContain('--commit "$env:RELEASE_COMMIT"');
+    expect(signSection).toContain('RELEASE_COMMIT: ${{ needs.build.outputs.commit }}');
+    expect(signSection).toContain('--commit "$env:RELEASE_COMMIT"');
+    expect(signSection).toContain('--target "$commit"');
+    expect(signSection).toContain('--source-digest $commit');
+    expect(WORKFLOW_TEXT).not.toMatch(/\.Substring\s*\(/i);
+
     // No `run:` block may directly interpolate `${{ ... }}` expressions; pass via step `env:`.
     const runBlocks = [...WORKFLOW_TEXT.matchAll(/^\s*run:\s*\|?\r?\n((?:\s{10,}.*\r?\n?)*)/gm)];
     for (const match of runBlocks) {
@@ -302,45 +408,86 @@ describe('release-alpha.yml security and job-separation contract', () => {
 });
 
 describe('attestation verification constraints', () => {
-  it('builds strictly constrained gh attestation verify flags', () => {
-    const args = buildAttestationVerifyArgs({
-      artifactPath: 'release-input/initscope-win-x64.zip',
-      sourceRef: 'refs/tags/v0.1.0-alpha.1',
-      sourceDigest: VALID_COMMIT,
-    });
-    expect(args).toEqual([
-      'attestation',
-      'verify',
-      'release-input/initscope-win-x64.zip',
-      '--repo',
-      EXPECTED_REPOSITORY,
-      '--signer-workflow',
-      EXPECTED_SIGNER_WORKFLOW,
-      '--source-ref',
-      'refs/tags/v0.1.0-alpha.1',
-      '--source-digest',
-      VALID_COMMIT,
-      '--predicate-type',
-      EXPECTED_PREDICATE_TYPE,
-      '--deny-self-hosted-runners',
-      '--digest-alg',
-      'sha256',
-      '--format',
-      'json',
-    ]);
+  it('builds strictly constrained gh attestation verify flags for both SHA-1 and SHA-256 commits', () => {
+    for (const sourceDigest of [VALID_COMMIT_SHA1, VALID_COMMIT_SHA256]) {
+      const args = buildAttestationVerifyArgs({
+        artifactPath: 'release-input/initscope-win-x64.zip',
+        sourceRef: 'refs/tags/v0.1.0-alpha.1',
+        sourceDigest,
+      });
+      expect(args).toEqual([
+        'attestation',
+        'verify',
+        'release-input/initscope-win-x64.zip',
+        '--repo',
+        EXPECTED_REPOSITORY,
+        '--signer-workflow',
+        EXPECTED_SIGNER_WORKFLOW,
+        '--source-ref',
+        'refs/tags/v0.1.0-alpha.1',
+        '--source-digest',
+        sourceDigest,
+        '--predicate-type',
+        EXPECTED_PREDICATE_TYPE,
+        '--deny-self-hosted-runners',
+        '--digest-alg',
+        'sha256',
+        '--format',
+        'json',
+      ]);
+    }
+
+    for (const invalid of INVALID_COMMITS) {
+      expect(
+        () =>
+          buildAttestationVerifyArgs({
+            artifactPath: 'release-input/initscope-win-x64.zip',
+            sourceRef: 'refs/tags/v0.1.0-alpha.1',
+            sourceDigest: invalid.value,
+          }),
+        `buildAttestationVerifyArgs should reject ${invalid.label}`,
+      ).toThrow(/sourceDigest/i);
+    }
   });
 
-  it('accepts matching attestations and rejects mismatched repo, workflow, ref, commit, predicate, or digest', () => {
+  it('accepts matching attestations for both SHA-1 and SHA-256 commits and rejects mismatched or malformed digests', () => {
     const expected = {
       expectedFilename: 'initscope-win-x64.zip',
       expectedSha256: VALID_SHA256,
       sourceRef: 'refs/tags/v0.1.0-alpha.1',
-      sourceDigest: VALID_COMMIT,
+      sourceDigest: VALID_COMMIT_SHA1,
     };
 
     expect(
       validateAttestationVerificationPayload(makeValidAttestationPayload(), expected),
-    ).toMatchObject({ verified: true, subjectSha256: VALID_SHA256 });
+    ).toMatchObject({
+      verified: true,
+      subjectSha256: VALID_SHA256,
+      sourceDigest: VALID_COMMIT_SHA1,
+    });
+
+    const expectedSha256 = { ...expected, sourceDigest: VALID_COMMIT_SHA256 };
+    expect(
+      validateAttestationVerificationPayload(
+        makeValidAttestationPayload({ digest: VALID_COMMIT_SHA256 }),
+        expectedSha256,
+      ),
+    ).toMatchObject({
+      verified: true,
+      subjectSha256: VALID_SHA256,
+      sourceDigest: VALID_COMMIT_SHA256,
+    });
+
+    for (const invalid of INVALID_COMMITS) {
+      expect(
+        () =>
+          validateAttestationVerificationPayload(makeValidAttestationPayload(), {
+            ...expected,
+            sourceDigest: invalid.value,
+          }),
+        `validateAttestationVerificationPayload should reject ${invalid.label}`,
+      ).toThrow(/sourceDigest/i);
+    }
 
     expect(() =>
       validateAttestationVerificationPayload(
@@ -367,6 +514,13 @@ describe('attestation verification constraints', () => {
       validateAttestationVerificationPayload(
         makeValidAttestationPayload({ digest: 'a'.repeat(40) }),
         expected,
+      ),
+    ).toThrow(/No verified attestation/);
+
+    expect(() =>
+      validateAttestationVerificationPayload(
+        makeValidAttestationPayload({ digest: 'a'.repeat(64) }),
+        expectedSha256,
       ),
     ).toThrow(/No verified attestation/);
 

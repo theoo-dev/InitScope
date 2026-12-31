@@ -27,7 +27,8 @@ const manifestSchema = JSON.parse(
 describe('release manifest schema, canonical format, and signing helpers', () => {
   const ajv = new Ajv2020({ allErrors: true, strict: true });
   const validateManifest = ajv.compile(manifestSchema);
-  const commit = '69f845a6dabe5f6b3c8dbb679c3004747b805d88';
+  const commitSha1 = '69f845a6dabe5f6b3c8dbb679c3004747b805d88';
+  const commitSha256 = '6f8773f7ea3809850dfa3cbddb29a9db0ed2fdc5db8f2a79afd174bf94490b2a';
   let tempDir: string;
   let zipArtifactPath: string;
   let exeArtifactPath: string;
@@ -47,13 +48,27 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
   it('produces schema-valid canonical manifests for both ZIP and EXE artifacts with deterministic bytes', () => {
     const zipManifest = createReleaseManifest({
       version: '0.1.0-alpha.1',
-      commit,
+      commit: commitSha1,
       artifactPath: zipArtifactPath,
       kind: 'zip',
       entryRelativePath: 'app/initscope.cjs',
       signingKeyId: 'alpha-key-2026',
     });
     expect(validateManifest(zipManifest)).toBe(true);
+    expect(zipManifest.commit).toBe(commitSha1);
+
+    const sha256Manifest = createReleaseManifest({
+      version: '0.1.0-alpha.1',
+      commit: commitSha256,
+      artifactPath: zipArtifactPath,
+      kind: 'zip',
+      entryRelativePath: 'app/initscope.cjs',
+      signingKeyId: 'alpha-key-2026',
+    });
+    expect(validateManifest(sha256Manifest)).toBe(true);
+    expect(sha256Manifest.commit).toBe(commitSha256);
+    expect(sha256Manifest.commit).toHaveLength(64);
+    expect(JSON.parse(serializeReleaseManifest(sha256Manifest)).commit).toBe(commitSha256);
 
     const bytesA = Buffer.from(serializeReleaseManifest(zipManifest), 'utf8');
     // Reconstruct with shuffled property insertion order and verify byte-for-byte identity.
@@ -83,7 +98,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
 
     const exeManifest = createReleaseManifest({
       version: '0.1.0-alpha.1',
-      commit,
+      commit: commitSha1,
       artifactPath: exeArtifactPath,
       kind: 'exe',
       signingKeyId: 'alpha-key-2026',
@@ -92,37 +107,40 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
   });
 
   it('signs and verifies canonical manifest bytes with RSA-SHA256 and rejects tampering or wrong keys', () => {
-    const manifest = createReleaseManifest({
-      version: '0.1.0-alpha.2',
-      commit,
-      artifactPath: zipArtifactPath,
-      kind: 'zip',
-      entryRelativePath: 'app/initscope.cjs',
-      signingKeyId: 'test-key-1',
-    });
-
-    const bytes = Buffer.from(serializeReleaseManifest(manifest), 'utf8');
     const keyPair = generateTestSigningKeyPair('test-key-1');
     const wrongKeyPair = generateTestSigningKeyPair('test-key-2');
-    const signature = signManifestBytes(bytes, keyPair.privateKey);
 
-    expect(verifyManifestBytes(bytes, signature, keyPair.publicKey)).toBe(true);
-    expect(verifyManifestBytes(bytes, signature, wrongKeyPair.publicKey)).toBe(false);
+    for (const commit of [commitSha1, commitSha256]) {
+      const manifest = createReleaseManifest({
+        version: '0.1.0-alpha.2',
+        commit,
+        artifactPath: zipArtifactPath,
+        kind: 'zip',
+        entryRelativePath: 'app/initscope.cjs',
+        signingKeyId: 'test-key-1',
+      });
 
-    const tampered = Buffer.from(
-      serializeReleaseManifest({ ...manifest, version: '0.1.0-alpha.3' }),
-      'utf8',
-    );
-    expect(verifyManifestBytes(tampered, signature, keyPair.publicKey)).toBe(false);
-    expect(verifyManifestBytes(bytes, '', keyPair.publicKey)).toBe(false);
-    expect(verifyManifestBytes(bytes, '!!!not-base64!!!', keyPair.publicKey)).toBe(false);
+      const bytes = Buffer.from(serializeReleaseManifest(manifest), 'utf8');
+      const signature = signManifestBytes(bytes, keyPair.privateKey);
+
+      expect(verifyManifestBytes(bytes, signature, keyPair.publicKey)).toBe(true);
+      expect(verifyManifestBytes(bytes, signature, wrongKeyPair.publicKey)).toBe(false);
+
+      const tampered = Buffer.from(
+        serializeReleaseManifest({ ...manifest, version: '0.1.0-alpha.3' }),
+        'utf8',
+      );
+      expect(verifyManifestBytes(tampered, signature, keyPair.publicKey)).toBe(false);
+      expect(verifyManifestBytes(bytes, '', keyPair.publicKey)).toBe(false);
+      expect(verifyManifestBytes(bytes, '!!!not-base64!!!', keyPair.publicKey)).toBe(false);
+    }
   });
 
   it('rejects non-alpha versions, invalid commits, bad keyIds, unsafe filenames, and missing entryRelativePath', () => {
     expect(() =>
       createReleaseManifest({
         version: '1.0.0',
-        commit,
+        commit: commitSha1,
         artifactPath: zipArtifactPath,
         kind: 'zip',
         entryRelativePath: 'app/initscope.cjs',
@@ -130,21 +148,56 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
       }),
     ).toThrow(/alpha/i);
 
-    expect(() =>
-      createReleaseManifest({
-        version: '0.1.0-alpha.1',
-        commit: 'short',
-        artifactPath: zipArtifactPath,
-        kind: 'zip',
-        entryRelativePath: 'app/initscope.cjs',
-        signingKeyId: 'alpha-key-1',
-      }),
-    ).toThrow(/commit/i);
+    const invalidCommits = [
+      { label: '39-char hex', value: 'a'.repeat(39) },
+      { label: '41-char hex', value: 'a'.repeat(41) },
+      { label: '63-char hex', value: 'a'.repeat(63) },
+      { label: '65-char hex', value: 'a'.repeat(65) },
+      { label: 'uppercase 40-char', value: commitSha1.toUpperCase() },
+      { label: 'uppercase 64-char', value: commitSha256.toUpperCase() },
+      { label: 'non-hex 40-char', value: `${'a'.repeat(39)}g` },
+      { label: 'non-hex 64-char', value: `${'a'.repeat(63)}z` },
+      { label: 'short', value: 'short' },
+    ];
+    for (const invalid of invalidCommits) {
+      expect(
+        () =>
+          createReleaseManifest({
+            version: '0.1.0-alpha.1',
+            commit: invalid.value,
+            artifactPath: zipArtifactPath,
+            kind: 'zip',
+            entryRelativePath: 'app/initscope.cjs',
+            signingKeyId: 'alpha-key-1',
+          }),
+        `createReleaseManifest should reject ${invalid.label}`,
+      ).toThrow(/commit/i);
+
+      expect(
+        validateManifest({
+          schemaVersion: '1.0',
+          version: '0.1.0-alpha.1',
+          channel: 'alpha',
+          commit: invalid.value,
+          platform: 'win32',
+          arch: 'x64',
+          signingKeyId: 'alpha-key-1',
+          artifact: {
+            filename: 'initscope-win-x64.zip',
+            kind: 'zip',
+            entryRelativePath: 'app/initscope.cjs',
+            size: 123,
+            sha256: 'a'.repeat(64),
+          },
+        }),
+        `schema should reject ${invalid.label}`,
+      ).toBe(false);
+    }
 
     expect(() =>
       createReleaseManifest({
         version: '0.1.0-alpha.1',
-        commit,
+        commit: commitSha1,
         artifactPath: zipArtifactPath,
         kind: 'zip',
         entryRelativePath: 'app/initscope.cjs',
@@ -155,7 +208,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     expect(() =>
       createReleaseManifest({
         version: '0.1.0-alpha.1',
-        commit,
+        commit: commitSha1,
         artifactPath: zipArtifactPath,
         kind: 'zip',
         entryRelativePath: 'app/initscope.cjs',
@@ -166,7 +219,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     expect(() =>
       createReleaseManifest({
         version: '0.1.0-alpha.1',
-        commit,
+        commit: commitSha1,
         artifactPath: zipArtifactPath,
         artifactFilename: '../evil.zip',
         kind: 'zip',
@@ -178,7 +231,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     expect(() =>
       createReleaseManifest({
         version: '0.1.0-alpha.1',
-        commit,
+        commit: commitSha1,
         artifactPath: exeArtifactPath,
         kind: 'exe',
         entryRelativePath: 'app/initscope.cjs',
@@ -191,7 +244,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
         schemaVersion: '1.0',
         version: '0.1.0-alpha.1',
         channel: 'alpha',
-        commit,
+        commit: commitSha1,
         platform: 'win32',
         arch: 'x64',
         signingKeyId: 'test-key-1',
@@ -244,7 +297,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     const outDir = path.join(tempDir, 'signed-out');
     const result = generateAndSignReleaseAssets({
       version: '0.1.0-alpha.1',
-      commit,
+      commit: commitSha256,
       artifactPath: zipArtifactPath,
       signingKeyId: keyPair.keyId,
       outputDir: outDir,
@@ -256,6 +309,9 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     const checksums = await readFile(result.checksumsPath, 'utf8');
 
     expect(verifyManifestBytes(manifestBytes, sigText, keyPair.publicKey)).toBe(true);
+    expect((JSON.parse(manifestBytes.toString('utf8')) as { commit: string }).commit).toBe(
+      commitSha256,
+    );
     expect(checksums).toContain(`${sha256FileHex(zipArtifactPath)}  initscope-win-x64.zip\n`);
     expect(checksums).toContain(`${sha256FileHex(result.manifestPath)}  release-manifest.json\n`);
     expect(checksums).toContain(
@@ -268,7 +324,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
     expect(() =>
       generateAndSignReleaseAssets({
         version: '0.1.0-alpha.1',
-        commit,
+        commit: commitSha1,
         artifactPath: zipArtifactPath,
         signingKeyId: undefined as unknown as string,
         outputDir: path.join(tempDir, 'missing-key-id-out'),
@@ -287,7 +343,7 @@ describe('release manifest schema, canonical format, and signing helpers', () =>
           '--version',
           '0.1.0-alpha.1',
           '--commit',
-          commit,
+          commitSha1,
           '--artifact',
           zipArtifactPath,
           '--out-dir',

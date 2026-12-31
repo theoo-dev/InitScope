@@ -128,10 +128,12 @@ gh attestation verify initscope-win-x64.zip `
   --repo theoo-dev/InitScope `
   --signer-workflow theoo-dev/InitScope/.github/workflows/release-alpha.yml `
   --source-ref refs/tags/v<version> `
-  --source-digest <40-char-commit-sha> `
+  --source-digest <commit-sha> `
   --predicate-type https://slsa.dev/provenance/v1 `
   --deny-self-hosted-runners
 ```
+
+> **Note on Git object formats:** InitScope release manifests, tag validation, attestation verification, and `launcher/launcher.ps1` accept both 40-character lowercase SHA-1 and 64-character lowercase SHA-256 Git commit object IDs verbatim without truncation (InitScope uses a SHA-256 Git repository).
 
 `packaging/verify-attestation.mjs` runs this exact check automatically inside the `attest` job and additionally verifies the JSON response's `sourceRepositoryURI`, `sourceRepositoryRef`, `sourceRepositoryDigest`, `subjectAlternativeName`, `predicateType`, subject name, and SHA-256 digest.
 

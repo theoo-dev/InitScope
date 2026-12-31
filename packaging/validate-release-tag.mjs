@@ -33,7 +33,9 @@ export function validateReleaseTag({
     );
   }
   if (typeof commitSha !== 'string' || !COMMIT_SHA_PATTERN.test(commitSha)) {
-    throw new Error(`Invalid commit SHA (expected 40 lowercase hex chars): ${String(commitSha)}`);
+    throw new Error(
+      `Invalid commit SHA (expected 40-char SHA-1 or 64-char SHA-256 lowercase hex): ${String(commitSha)}`,
+    );
   }
   if (isAncestorOfMain !== true) {
     throw new Error(`Commit ${commitSha} is not an ancestor of the approved main branch.`);
@@ -100,7 +102,9 @@ if (isDirectRun) {
     // Validate untrusted tag and commit inputs before touching disk or spawning subprocesses.
     parseAlphaReleaseTag(tagName);
     if (typeof commitSha !== 'string' || !COMMIT_SHA_PATTERN.test(commitSha)) {
-      throw new Error(`Invalid commit SHA (expected 40 lowercase hex chars): ${String(commitSha)}`);
+      throw new Error(
+        `Invalid commit SHA (expected 40-char SHA-1 or 64-char SHA-256 lowercase hex): ${String(commitSha)}`,
+      );
     }
 
     const packageJsonPath = path.resolve(parsed.packageJsonPath ?? 'package.json');

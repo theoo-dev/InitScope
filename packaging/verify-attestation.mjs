@@ -23,7 +23,9 @@ export function buildAttestationVerifyArgs({
     throw new Error(`sourceRef must be a release tag ref (refs/tags/v...): ${String(sourceRef)}`);
   }
   if (typeof sourceDigest !== 'string' || !COMMIT_SHA_PATTERN.test(sourceDigest)) {
-    throw new Error(`sourceDigest must be a 40-char lowercase commit SHA: ${String(sourceDigest)}`);
+    throw new Error(
+      `sourceDigest must be a 40-char SHA-1 or 64-char SHA-256 lowercase commit SHA: ${String(sourceDigest)}`,
+    );
   }
 
   return [
@@ -67,8 +69,10 @@ export function validateAttestationVerificationPayload(
   if (!SHA256_PATTERN.test(expectedSha256)) {
     throw new Error(`Invalid expectedSha256: ${String(expectedSha256)}`);
   }
-  if (!COMMIT_SHA_PATTERN.test(sourceDigest)) {
-    throw new Error(`Invalid sourceDigest: ${String(sourceDigest)}`);
+  if (typeof sourceDigest !== 'string' || !COMMIT_SHA_PATTERN.test(sourceDigest)) {
+    throw new Error(
+      `Invalid sourceDigest (expected 40-char SHA-1 or 64-char SHA-256 lowercase commit SHA): ${String(sourceDigest)}`,
+    );
   }
   if (!Array.isArray(payload) || payload.length === 0) {
     throw new Error('Attestation verification returned no matching attestations.');
@@ -159,15 +163,16 @@ if (isDirectRun) {
     if (typeof parsed.artifactPath !== 'string' || parsed.artifactPath.length === 0) {
       throw new Error('Missing required --artifact argument.');
     }
-    const expectedSha256 = parsed.expectedSha256 ?? sha256FileHex(parsed.artifactPath);
     const verifyArgs = buildAttestationVerifyArgs({
       artifactPath: parsed.artifactPath,
       sourceRef: parsed.sourceRef,
       sourceDigest: parsed.sourceDigest,
     });
+    const expectedSha256 = parsed.expectedSha256 ?? sha256FileHex(parsed.artifactPath);
     const run = spawnSync('gh', verifyArgs, { encoding: 'utf8' });
     if (run.status !== 0) {
-      throw new Error(`gh attestation verify failed (exit ${run.status}): ${run.stderr}`);
+      const detail = run.error ? run.error.message : run.stderr;
+      throw new Error(`gh attestation verify failed (exit ${run.status}): ${detail}`);
     }
     const payload = JSON.parse(run.stdout);
     const validated = validateAttestationVerificationPayload(payload, {
