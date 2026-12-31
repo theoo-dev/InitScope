@@ -2,10 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/theoo-dev/InitScope/schemas/release-manifest.schema.json",
   "title": "InitScope Release Manifest",
-  "description": "Authenticated release manifest describing a portable InitScope Windows artifact.",
+  "description": "Authenticated canonical release manifest describing a portable InitScope Windows artifact.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "version", "channel", "commit", "platform", "arch", "artifact"],
+  "required": [
+    "schemaVersion",
+    "version",
+    "channel",
+    "commit",
+    "platform",
+    "arch",
+    "signingKeyId",
+    "artifact"
+  ],
   "properties": {
     "schemaVersion": {
       "const": "1.0"
@@ -26,6 +35,10 @@
     },
     "arch": {
       "const": "x64"
+    },
+    "signingKeyId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
     },
     "artifact": {
       "type": "object",

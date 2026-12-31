@@ -137,6 +137,8 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
   function buildValidSignedRelease(
     version: string,
     overrides: Partial<MockReleaseConfig> = {},
+    signingKey: ReturnType<typeof generateTestSigningKeyPair> = keyPair,
+    manifestKeyId = signingKey.keyId,
   ): MockReleaseConfig {
     const manifest = createReleaseManifest({
       version,
@@ -145,9 +147,10 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
       artifactFilename: 'initscope-win-x64.zip',
       kind: 'zip',
       entryRelativePath: 'app/initscope.cjs',
+      signingKeyId: manifestKeyId,
     });
     const manifestBytes = Buffer.from(serializeReleaseManifest(manifest), 'utf8');
-    const signatureText = signManifestBytes(manifestBytes, keyPair.privateKey);
+    const signatureText = signManifestBytes(manifestBytes, signingKey.privateKey);
     return {
       tagName: `v${version}`,
       version,
@@ -470,6 +473,7 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
                 commit: TEST_COMMIT,
                 platform: 'win32',
                 arch: 'x64',
+                signingKeyId: keyPair.keyId,
                 artifact: {
                   filename: 'initscope.exe',
                   kind: 'exe',
@@ -491,6 +495,85 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
               };
             })(),
             pattern: /must not specify entryRelativePath/i,
+          },
+          {
+            name: 'missing-signature',
+            rel: buildValidSignedRelease('0.2.0-alpha.9', { signatureText: '' }),
+            pattern: /signature verification failed/i,
+          },
+          {
+            name: 'wrong-key-signature',
+            rel: buildValidSignedRelease('0.2.0-alpha.10', {}, wrongKeyPair, keyPair.keyId),
+            pattern: /signature verification failed/i,
+          },
+          {
+            name: 'mismatched-signing-key-id',
+            rel: buildValidSignedRelease('0.2.0-alpha.11', {}, keyPair, 'other-key-id'),
+            pattern: /does not match verifying key/i,
+          },
+          {
+            name: 'mismatched-platform',
+            rel: (() => {
+              const base = buildValidSignedRelease('0.2.0-alpha.12');
+              const altered = Buffer.from(
+                base.manifestBytes!.toString('utf8').replace('"win32"', '"linux"'),
+                'utf8',
+              );
+              return {
+                ...base,
+                manifestBytes: altered,
+                signatureText: signManifestBytes(altered, keyPair.privateKey),
+              };
+            })(),
+            pattern: /Unsupported release target/i,
+          },
+          {
+            name: 'mismatched-arch',
+            rel: (() => {
+              const base = buildValidSignedRelease('0.2.0-alpha.13');
+              const altered = Buffer.from(
+                base.manifestBytes!.toString('utf8').replace('"x64"', '"arm64"'),
+                'utf8',
+              );
+              return {
+                ...base,
+                manifestBytes: altered,
+                signatureText: signManifestBytes(altered, keyPair.privateKey),
+              };
+            })(),
+            pattern: /Unsupported release target/i,
+          },
+          {
+            name: 'mismatched-version',
+            rel: (() => {
+              const base = buildValidSignedRelease('0.2.0-alpha.14');
+              const altered = Buffer.from(
+                base.manifestBytes!.toString('utf8').replace('0.2.0-alpha.14', '0.2.0-alpha.99'),
+                'utf8',
+              );
+              return {
+                ...base,
+                manifestBytes: altered,
+                signatureText: signManifestBytes(altered, keyPair.privateKey),
+              };
+            })(),
+            pattern: /does not match selected release/i,
+          },
+          {
+            name: 'invalid-commit-format',
+            rel: (() => {
+              const base = buildValidSignedRelease('0.2.0-alpha.15');
+              const altered = Buffer.from(
+                base.manifestBytes!.toString('utf8').replace(TEST_COMMIT, 'NOT_A_HEX_SHA'),
+                'utf8',
+              );
+              return {
+                ...base,
+                manifestBytes: altered,
+                signatureText: signManifestBytes(altered, keyPair.privateKey),
+              };
+            })(),
+            pattern: /commit SHA is invalid/i,
           },
         ];
 
@@ -514,6 +597,79 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
           expect(normalizedOutput).toMatch(testCase.pattern);
           expect(existsSync(path.join(cacheRoot, 'releases', testCase.rel.version))).toBe(false);
         }
+      });
+
+      it('supports key rotation, rejects revoked keys (remote and cached), preserves valid cache on failed update, and honors -OfflineOnly', async () => {
+        const keyA = generateTestSigningKeyPair('alpha-key-a');
+        const keyB = generateTestSigningKeyPair('alpha-key-b');
+        const cacheRoot = path.join(workRoot, `keys-${shell.version}-${Date.now()}`);
+        const apiUrl = `${baseUrl}/repos/theoo-dev/InitScope/releases`;
+        const trustedKeysJson = JSON.stringify({
+          [keyA.keyId]: keyA.publicKeyJwk,
+          [keyB.keyId]: keyB.publicKeyJwk,
+        });
+        const multiKeyArgs = `-TestTrustedKeysJson ${psQuote(trustedKeysJson)} -AllowLoopbackForTesting`;
+
+        // 1. -OfflineOnly without cache fails closed.
+        const emptyOffline = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -OfflineOnly ${multiKeyArgs}`,
+        );
+        expect(emptyOffline.exitCode).not.toBe(0);
+        expect(`${emptyOffline.stdout}\n${emptyOffline.stderr}`).toMatch(/no verified cached/i);
+
+        // 2. Install release signed by key A.
+        releasesHandler = () => [buildValidSignedRelease('0.5.0-alpha.1', {}, keyA)];
+        const installA = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit ${multiKeyArgs}`,
+        );
+        expect(installA.exitCode, installA.stderr).toBe(0);
+        expect(existsSync(path.join(cacheRoot, 'releases', '0.5.0-alpha.1'))).toBe(true);
+
+        // 3. -OfflineOnly with verified cache succeeds.
+        const offlineHit = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -OfflineOnly ${multiKeyArgs}`,
+        );
+        expect(offlineHit.exitCode, offlineHit.stderr).toBe(0);
+        expect(offlineHit.stdout).toContain('Using verified cached version 0.5.0-alpha.1');
+
+        // 4. Failed update signed by revoked key B preserves previously cached version signed by trusted key A.
+        releasesHandler = () => [buildValidSignedRelease('0.5.0-alpha.2', {}, keyB)];
+        const revokeBUpdate = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -TestRevokedKeyIds @('alpha-key-b') ${multiKeyArgs}`,
+        );
+        expect(revokeBUpdate.exitCode, revokeBUpdate.stderr).toBe(0);
+        expect(revokeBUpdate.stdout).toContain('Using verified cached version 0.5.0-alpha.1');
+        expect(existsSync(path.join(cacheRoot, 'releases', '0.5.0-alpha.2'))).toBe(false);
+
+        // 5. Revoking key A rejects the previously cached release offline (fails closed).
+        const revokeACached = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -OfflineOnly -TestRevokedKeyIds @('alpha-key-a') ${multiKeyArgs}`,
+        );
+        expect(revokeACached.exitCode).not.toBe(0);
+        expect(`${revokeACached.stdout}\n${revokeACached.stderr}`).toMatch(/no verified cached/i);
+
+        // 6. Key rotation: with only key A revoked, new release signed by active key B installs cleanly.
+        const rotateToB = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -TestRevokedKeyIds @('alpha-key-a') ${multiKeyArgs}`,
+        );
+        expect(rotateToB.exitCode, rotateToB.stderr).toBe(0);
+        expect(existsSync(path.join(cacheRoot, 'releases', '0.5.0-alpha.2'))).toBe(true);
+
+        // 7. All configured keys revoked fails closed immediately.
+        const allRevoked = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -TestRevokedKeyIds @('alpha-key-a','alpha-key-b') ${multiKeyArgs}`,
+        );
+        expect(allRevoked.exitCode).not.toBe(0);
+        expect(`${allRevoked.stdout}\n${allRevoked.stderr}`).toMatch(
+          /All configured trusted release signing keys are revoked/i,
+        );
       });
 
       it('handles concurrent launcher invocations safely without corrupting the cache', async () => {

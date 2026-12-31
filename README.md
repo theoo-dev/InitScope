@@ -19,11 +19,22 @@ InitScope is an open-source, CLI-first repository readiness validator. It is des
 - **Phase 12 — Windows Integration Hardening and npm Alpha:** `COMPLETE / MERGED`
 - **Phase 13 — Interactive CLI and Unified Command Experience:** `COMPLETE / MERGED`
 - **Phase 14 — Public GitHub Repository Acquisition and Report Provenance:** `COMPLETE / MERGED`
-- **Phase 15 — Portable Windows Application and PowerShell Bootstrapper:** `IN PROGRESS`
+- **Phase 15 — Portable Windows Application and PowerShell Bootstrapper:** `COMPLETE / MERGED`
+- **Phase 16 — Alpha Release Integrity and End-to-End Validation:** `IN PROGRESS`
 
-The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract (`1.1` with backward-compatible `1.0` validation), bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`), public GitHub repository acquisition with report provenance (`--repo`, `--ref`, `src/sources/`), and the portable Windows distribution pipeline (Option B self-contained Node.js runtime ZIP + `launcher/launcher.ps1` PowerShell bootstrapper) are implemented. Public npm publication and public GitHub Releases have **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`, no production signing key pinned yet). Official release signing, pinned production public key, and GitHub Artifact Attestations (Phase 16), private GitHub repositories, non-GitHub hosts, history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
+The TypeScript development foundation, quality gates, Windows CI workflow, Commander.js Raw CLI shell, core domain types, canonical JSON report contract (`1.1` with backward-compatible `1.0` validation), bounded read-only repository discovery layer, inventory-based fingerprinting and profile-selection layer, safe read-only ecosystem metadata parsers, secret-safe environment consistency checks, bounded documentation consistency checks, normalized configuration cross-validation, optional repository configuration (`initscope.config.json`), full `initscope scan` pipeline orchestration, canonical JSON export, terminal renderer, status-based exit codes, local plaintext scan history (`initscope history`, `--limit`, `--no-history`), hardened npm tarball packaging (`files` allowlist, `prepack`, clean-install/shim/Windows-path/golden verification), guided Interactive CLI (`initscope` in a TTY / `initscope --interactive`), public GitHub repository acquisition with report provenance (`--repo`, `--ref`, `src/sources/`), portable Windows distribution pipeline (Option B self-contained Node.js runtime ZIP + `launcher/launcher.ps1` PowerShell bootstrapper), and Phase 16 alpha release-integrity pipeline (canonical manifest with `signingKeyId`, key rotation/revocation, protected draft prerelease workflow, and GitHub Artifact Attestations) are implemented. Public npm publication, production signing key configuration, first official alpha version bump/tag, and public GitHub Release publishing have **not** been performed (`private: true`, provisional name `initscope`, version `0.0.0`, `$TrustedReleaseKeys = @{}` fails closed until owner pins a key). Private GitHub repositories, non-GitHub hosts, GitHub Action publication (Phase 17), history comparison, history deletion/pruning, HTML reports (FR-012), and Docker relationship checks (FR-009) are **not yet implemented**.
 
 Local documentation under `docs/` (gitignored) tracks detailed specifications and the phase-gated implementation plan.
+
+## Alpha Release Integrity (Phase 16)
+
+See [packaging/RELEASE_INTEGRITY.md](packaging/RELEASE_INTEGRITY.md) for the complete operational runbook:
+
+- **Dedicated workflow:** `.github/workflows/release-alpha.yml` (tag-only `v*-alpha` / `v*-alpha.*`, top-level `permissions: {}`, serialized concurrency, all actions pinned to full 40-char commit SHAs). Separates `build` (no secrets), `attest` (`actions/attest` + constrained `gh attestation verify`), and `sign-and-draft-release` (protected `release-alpha` environment, creates a **draft prerelease**).
+- **Canonical manifest & checksums:** `schemas/release-manifest.schema.json` requires `signingKeyId`. `packaging/manifest.mjs` serializes canonical UTF-8 (no BOM, LF, fixed property order) signed with detached RSA-SHA256 (`release-manifest.json.sig`) and emits `SHA256SUMS.txt` (corruption detection only — does not authenticate the publisher by itself).
+- **Versioning contract:** `package.json` `version` stays at `0.0.0` until owner bumps and tags an approved alpha version; `packaging/validate-release-tag.mjs` rejects invalid tags, mismatches against `package.json`/bundle/`--version`, and commits not on `origin/main`.
+- **Launcher keyset, rotation & revocation:** `launcher/launcher.ps1` verifies raw manifest bytes against active non-revoked keys in `$TrustedReleaseKeys` **before** parsing JSON, rejects keys in `$RevokedReleaseKeyIds` on both remote and cached/offline launches, and preserves verified caches after failed updates when the cached key remains trusted.
+- **Owner-pending items:** Production RSA key generation, `release-alpha` GitHub Environment & tag protection setup, pinning the public key in `$TrustedReleaseKeys`, bumping the first alpha version/tag, running the first draft prerelease attestation, and executing the 12-step virgin clean-VM acceptance checklist.
 
 ## Portable Windows Application and PowerShell Bootstrapper (Phase 15)
 
@@ -44,7 +55,7 @@ InitScope now builds a self-contained portable Windows x64 distribution that run
   irm https://<official-initscope-release-source>/launcher.ps1 | iex
   ```
 
-  No official release URL or production signing key is published in Phase 15 (`$ProductionManifestPublicKey = $null` fails closed until Phase 16 pins the official key).
+  No official release URL or production signing key is published yet (`$TrustedReleaseKeys = @{}` fails closed until the owner pins the official production public key; see [packaging/RELEASE_INTEGRITY.md](packaging/RELEASE_INTEGRITY.md)).
 
 - **Trust boundary & manual alternative:** `irm <official-launcher-url> | iex` executes the PowerShell script **before** it can verify itself. The signed release manifest authenticates the downloaded portable application artifact — it does **not** authenticate the already-executed bootstrapper script. Users who prefer to review first may manually download `launcher.ps1` from the official HTTPS repository source, inspect its contents, and run it locally in accordance with their organization's existing PowerShell policy. Never disable or bypass enterprise execution policies.
 - **Tested Windows & PowerShell versions:**
@@ -552,8 +563,8 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 
 ## Current Limitations
 
-- **Signed alpha release integrity, pinned production signing key, GitHub Releases publishing, and GitHub Artifact Attestations are deferred to Phase 16**; `launcher/launcher.ps1` intentionally ships without an embedded production public key and fails closed until Phase 16.
-- **Clean-machine verification limitation (Phase 15):** Automated clean-environment testing isolates `PATH` to Windows system directories (`where.exe node` and `where.exe npm` fail), but runs on a host/CI runner rather than a virgin Windows VM.
+- **Production signing key, first alpha release tag, and live attestation run are owner-pending:** `launcher/launcher.ps1` ships with `$TrustedReleaseKeys = @{}` and fails closed until the owner configures the protected `release-alpha` environment and pins the public key per [packaging/RELEASE_INTEGRITY.md](packaging/RELEASE_INTEGRITY.md).
+- **Clean-machine verification limitation:** Automated clean-environment testing isolates `PATH` to Windows system directories (`where.exe node` and `where.exe npm` fail), but runs on a host/CI runner rather than a virgin Windows VM. Complete the 12-step owner clean-VM checklist in [packaging/RELEASE_INTEGRITY.md](packaging/RELEASE_INTEGRITY.md#8-owner-clean-machine-acceptance-checklist) before publishing the first alpha prerelease.
 - **Private GitHub repositories and non-GitHub hosts** are not supported (public `github.com` only).
 - Optional Git metadata omits `branch` and `commit` when `.git` is a symlink or a `gitdir:` pointer file (such as external Git worktrees or submodules), because InitScope never spawns `git` subprocesses or follows pointers outside the repository root.
 - **Windows shim/encoding note:** `initscope.cmd` and `initscope.ps1` shims work on Windows; when passing non-ASCII repository paths through legacy `cmd.exe`, ensure a UTF-8 codepage (`chcp 65001`) or invoke via PowerShell or `node <path>\dist\cli\bin.js`.
@@ -581,6 +592,7 @@ The package also defines `"bin": { "initscope": "./dist/cli/bin.js" }` so npm ge
 | `npm run build:portable` | Build the deterministic portable Windows runtime ZIP (Option B)                  |
 | `npm run test:portable`  | Validate manifest schema, both packaging prototypes, and isolated-PATH execution |
 | `npm run test:launcher`  | Test `launcher/launcher.ps1` across Windows PowerShell 5.1 and PowerShell 7.x    |
+| `npm run test:release`   | Validate release tag rules, workflow security contract, and attestation checks   |
 | `npm pack --dry-run`     | Preview the exact files included in the release-candidate tarball                |
 | `npm run clean`          | Remove the generated `dist/` directory                                           |
 

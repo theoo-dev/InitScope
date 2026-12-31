@@ -50,6 +50,7 @@
     "build:portable": "node packaging/build-portable.mjs",
     "test:portable": "vitest run --config vitest.packaging.config.ts tests/packaging",
     "test:launcher": "vitest run --config vitest.packaging.config.ts tests/launcher",
+    "test:release": "vitest run --config vitest.packaging.config.ts tests/release",
     "prepack": "npm run build"
   },
   "devDependencies": {

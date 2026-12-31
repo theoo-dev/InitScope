@@ -60,3 +60,6 @@ jobs:
 
       - name: PowerShell 5.1 and 7.x launcher tests
         run: npm run test:launcher
+
+      - name: Release workflow and integrity tests
+        run: npm run test:release
