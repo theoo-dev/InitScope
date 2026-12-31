@@ -88,7 +88,7 @@ param(
     # Intentionally empty until the project owner generates the protected signing key and pins its public JWK.
     # The launcher fails closed when no active trusted verification key is configured.
     $TrustedReleaseKeys = @{
-        'v0.1.0-alpha' = @{
+        'alpha-2027' = @{
             n = '7d2lxwkDwHPr7bjLLi2MjTOiVnIC3tgsrR9RfDFVtXisCQuFTnm4kc_eG0K6Dsg-S9cpQPLxsfgVfPJDoZPbCm6Z691MuFNooIxxl41DuwJ_hfTJIedQAyfrENsvklnUDYDTdgGfYAnlreVWbdzRhTGbKUkL-nk4hDmKNCUtcoqP-tqkJX5yzsj9kJyRM7yUC7CsYXnYv4DBxAxGgc1E3gcMLZ04bs18G8_KSwuJNG34kpN9EsHcKoBVd-oylxbU88JZoKtXDLr3PhCqYP5VogyfNiEfxu2ECzwPYB-xB5OuhpYzNz_82aNuIkLWhn4oIQmC6ZyBJ20z6fFvQhJNS_aiYqz1_xr0xUEkKbtkrqGBtYIrQik4qdcPvAP4wZQq7ngMpPh3Bk59ZIa1MGFX4ya6JZpbTViVEUub-hm6JKa5isOMg2Pm0NO7P5it3vHXAvlEb40gg0WoZyRWUCHbuzosYbFn1tjNzLl4Bw3r_r1RsvDzIreQzzY-Z9rpNRoigndmMaouiUe2GP4iFQ1hSsbxcrr-PbXmimQtOWc_UYhrWS7b0P_ii6zm2q96X-w_2JQzSLV4t25UrvQrrAWDaw8bbO3VrqdEG4vBCf4KisyjVKlvIDmTHK6POyXpQIfr__zKgSjXeY3HzO-a7eWdm4r2gMc4b0QxvHbpYx6n2pE'
             e = 'AQAB'
         }

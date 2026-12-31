@@ -299,14 +299,33 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
 
   for (const shell of shells) {
     describe(`${shell.label}`, () => {
-      it('fails closed when no manifest verification public key is configured', async () => {
-        const cacheRoot = path.join(workRoot, `nokey-${shell.version}-${Date.now()}`);
-        const res = await runPsScript(
+      it('fails closed when no manifest verification public key is configured or release is unsigned by the pinned key', async () => {
+        const apiUrl = `${baseUrl}/repos/theoo-dev/InitScope/releases`;
+
+        // 1. Empty trusted keyset always fails closed.
+        const emptyCacheRoot = path.join(workRoot, `nokey-${shell.version}-${Date.now()}`);
+        const emptyRes = await runPsScript(
           shell,
-          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(cacheRoot)} -ReleasesApiUrl ${psQuote(`${baseUrl}/repos/theoo-dev/InitScope/releases`)} -Mode exit -AllowLoopbackForTesting`,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(emptyCacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -TestTrustedKeysJson '{}' -AllowLoopbackForTesting`,
         );
-        expect(res.exitCode).not.toBe(0);
-        expect(`${res.stdout}\n${res.stderr}`).toMatch(/public key is not configured/i);
+        expect(emptyRes.exitCode).not.toBe(0);
+        expect(`${emptyRes.stdout}\n${emptyRes.stderr}`).toMatch(/public key is not configured/i);
+
+        // 2. Without test-key overrides, releases signed by an untrusted ephemeral key fail signature verification.
+        releasesHandler = () => [buildValidSignedRelease('0.1.0-alpha.1')];
+        const untrustedCacheRoot = path.join(workRoot, `untrusted-${shell.version}-${Date.now()}`);
+        const untrustedRes = await runPsScript(
+          shell,
+          `& ${psQuote(LAUNCHER_PATH)} -CacheRoot ${psQuote(untrustedCacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -Mode exit -AllowLoopbackForTesting`,
+        );
+        const escChar = String.fromCharCode(0x1b);
+        const ansiPattern = new RegExp(`${escChar}\\[[0-9;]*m`, 'g');
+        const normalizedUntrustedOutput = `${untrustedRes.stdout}\n${untrustedRes.stderr}`
+          .replaceAll(ansiPattern, '')
+          .replaceAll(/\r?\n\s*\|\s*/g, ' ')
+          .replaceAll(/\s+/g, ' ');
+        expect(untrustedRes.exitCode).not.toBe(0);
+        expect(normalizedUntrustedOutput).toMatch(/signature verification failed/i);
       });
 
       it('acquires highest eligible alpha release, reuses valid cache, updates to newer alpha, and falls back offline', async () => {
@@ -732,9 +751,11 @@ describe('PowerShell bootstrapper (launcher/launcher.ps1)', () => {
         expect(profileBeforeExists).toBeDefined();
 
         // 0. Invoke-Expression (`irm | iex` simulation) does not mutate caller session state or leak helpers.
+        const iexCacheRoot = path.join(workRoot, `iex-nokey-${shell.version}-${Date.now()}`);
         const iexScript = [
           `$ErrorActionPreference = 'Continue'`,
-          `try { Invoke-Expression (Get-Content -LiteralPath ${psQuote(LAUNCHER_PATH)} -Raw) } catch { Write-Output ('IEX_ERR=' + $_.Exception.Message) }`,
+          `$rawLauncher = Get-Content -LiteralPath ${psQuote(LAUNCHER_PATH)} -Raw`,
+          `try { Invoke-Expression ("& { " + $rawLauncher + " } -CacheRoot ${psQuote(iexCacheRoot)} -ReleasesApiUrl ${psQuote(apiUrl)} -TestTrustedKeysJson '{}' -AllowLoopbackForTesting") } catch { Write-Output ('IEX_ERR=' + $_.Exception.Message) }`,
           `Write-Output ('IEX_EAP=' + $ErrorActionPreference)`,
           `Write-Output ('IEX_LEAK_FN=' + (Test-Path 'Function:\\Show-ModeSelector'))`,
           `Write-Output ('IEX_LEAK_HTTP=' + (Test-Path 'Function:\\Invoke-InitScopeHttpDownload'))`,
