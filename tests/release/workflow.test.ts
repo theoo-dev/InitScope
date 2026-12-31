@@ -399,6 +399,15 @@ describe('release-alpha.yml security and job-separation contract', () => {
     expect(signSection).toContain('--source-digest $commit');
     expect(WORKFLOW_TEXT).not.toMatch(/\.Substring\s*\(/i);
 
+    // Release-existence check must use the REST API script after signing and before release creation.
+    expect(signSection).not.toContain('gh release view');
+    const signScriptIdx = signSection.indexOf('node packaging/release-sign.mjs');
+    const checkScriptIdx = signSection.indexOf('node packaging/check-release-tag-availability.mjs');
+    const createReleaseIdx = signSection.indexOf('gh release create "$tag"');
+    expect(signScriptIdx).toBeGreaterThan(-1);
+    expect(checkScriptIdx).toBeGreaterThan(signScriptIdx);
+    expect(createReleaseIdx).toBeGreaterThan(checkScriptIdx);
+
     // No `run:` block may directly interpolate `${{ ... }}` expressions; pass via step `env:`.
     const runBlocks = [...WORKFLOW_TEXT.matchAll(/^\s*run:\s*\|?\r?\n((?:\s{10,}.*\r?\n?)*)/gm)];
     for (const match of runBlocks) {
