@@ -15,7 +15,7 @@ import {
 } from '../../packaging/verify-attestation.mjs';
 
 const WORKFLOW_PATH = path.resolve('.github/workflows/release-alpha.yml');
-const WORKFLOW_TEXT = readFileSync(WORKFLOW_PATH, 'utf8');
+const WORKFLOW_TEXT = readFileSync(WORKFLOW_PATH, 'utf8').replaceAll('\r\n', '\n');
 const VALID_COMMIT = '69f845a6dabe5f6b3c8dbb679c3004747b805d88';
 const VALID_SHA256 = 'e45bfa092db09e77fc14aafbad4c41cf2bf773cbaefadba0ea9ce30f41f48128';
 
